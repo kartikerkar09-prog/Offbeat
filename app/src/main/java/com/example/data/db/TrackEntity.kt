@@ -22,4 +22,17 @@ data class TrackEntity(
     @ColumnInfo(name = "mime_type") val mimeType: String? = null,
     @ColumnInfo(name = "bitrate_kbps") val bitrateKbps: Int = 0,
     @ColumnInfo(name = "file_size_bytes") val fileSizeBytes: Long = 0L,
-)
+    @ColumnInfo(name = "release_year") val releaseYear: Int? = null,
+    @ColumnInfo(name = "source_type") val sourceType: String = SOURCE_LOCAL,
+    @ColumnInfo(name = "stream_url") val streamUrl: String? = null,
+) {
+    companion object {
+        const val SOURCE_LOCAL = "LOCAL"
+        const val SOURCE_LOCAL_CACHED = "LOCAL_CACHED"
+        const val SOURCE_AUDIUS = "AUDIUS"
+        const val SOURCE_ITUNES_PREVIEW = "ITUNES_PREVIEW"
+    }
+
+    val isOnlineStream: Boolean
+        get() = sourceType == SOURCE_AUDIUS || sourceType == SOURCE_ITUNES_PREVIEW
+}

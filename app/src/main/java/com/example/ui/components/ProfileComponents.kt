@@ -27,12 +27,15 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -228,12 +231,16 @@ fun ProfileAccountSheet(
     likedCount: Int,
     isLowEndMode: Boolean,
     isStartupSoundEnabled: Boolean,
+    glowModeLabel: String = "Flowing Rainbow RGB",
     onDismiss: () -> Unit,
     onPickAvatar: () -> Unit,
     onRemoveAvatar: () -> Unit,
     onUpdateProfileInfo: (displayName: String, bio: String) -> Unit,
     onOpenWrapped: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenGlowSettings: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
     onOpenSonicPassAuth: () -> Unit,
     onToggleLowEndMode: (Boolean) -> Unit,
     onToggleStartupSound: (Boolean) -> Unit,
@@ -608,6 +615,112 @@ fun ProfileAccountSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = OffbeatGray,
                         )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Glow & Lighting Customization shortcut
+            val glowInteraction = remember { MutableInteractionSource() }
+            Surface(
+                color = OffbeatElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .flowWaveFeedback(glowInteraction, pressedScale = 0.97f)
+                    .clickable(interactionSource = glowInteraction, indication = null) {
+                        onDismiss()
+                        onOpenGlowSettings()
+                    }
+                    .testTag("profile_open_glow_button"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ColorLens,
+                        contentDescription = null,
+                        tint = OffbeatGreen,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Glow & Lighting",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = OffbeatWhite,
+                        )
+                        Text(
+                            text = glowModeLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OffbeatGray,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Sonic Pass Export / Import Backup (.json)
+            Surface(
+                color = OffbeatElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = "Sonic Pass Backup (.json)",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = OffbeatWhite,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Export playlists, liked songs, followed artists & Wrapped stats or restore from JSON",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OffbeatGray,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onExportBackup,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = OffbeatWhite),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("profile_export_backup_button"),
+                        ) {
+                            Icon(Icons.Filled.Upload, contentDescription = null, tint = OffbeatGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                        }
+                        OutlinedButton(
+                            onClick = onImportBackup,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = OffbeatWhite),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("profile_import_backup_button"),
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = null, tint = OffbeatGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                        }
                     }
                 }
             }

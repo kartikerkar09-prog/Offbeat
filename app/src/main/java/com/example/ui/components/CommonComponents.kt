@@ -21,8 +21,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -61,6 +64,8 @@ import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Home
@@ -103,10 +108,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -120,6 +127,7 @@ import kotlin.math.roundToInt
 import com.example.R
 import com.example.data.db.TrackEntity
 import com.example.data.model.PlaylistWithMeta
+import com.example.data.remote.OnlineMusicClient
 import com.example.service.PlaybackUiState
 import com.example.ui.theme.LikedBlueEnd
 import com.example.ui.theme.LikedPurpleStart
@@ -155,10 +163,12 @@ fun AlbumArtImage(
 
     if (!artworkPath.isNullOrBlank()) {
         val modelData: Any = remember(artworkPath) {
-            if (artworkPath.startsWith("content://") || artworkPath.startsWith("file://")) {
-                artworkPath
-            } else {
-                File(artworkPath)
+            when {
+                artworkPath.startsWith("https://", ignoreCase = true) -> artworkPath
+                artworkPath.startsWith("http://", ignoreCase = true) ->
+                    OnlineMusicClient.upgradeToHttps(artworkPath) ?: artworkPath
+                artworkPath.startsWith("content://") || artworkPath.startsWith("file://") -> artworkPath
+                else -> File(artworkPath)
             }
         }
         val request = remember(context, modelData, targetPx, isLowEnd) {
@@ -226,6 +236,7 @@ fun TrackRowItem(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     val swipeThresholdPx = with(density) { 82.dp.toPx() }
     val maxRevealPx = with(density) { 126.dp.toPx() }
     val swipeOffsetX = remember { Animatable(0f) }
@@ -249,8 +260,10 @@ fun TrackRowItem(
                     scope.launch {
                         val offset = swipeOffsetX.value
                         if (offset >= swipeThresholdPx && onSwipeAddToQueue != null) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onSwipeAddToQueue()
                         } else if (offset <= -swipeThresholdPx && onSwipeToggleLike != null) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onSwipeToggleLike()
                         }
                         swipeOffsetX.animateTo(0f, animationSpec = OffbeatSpring.BouncyFloat)
@@ -353,14 +366,6 @@ fun TrackRowItem(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .weightlessFloating(
-                            itemKey = "track_art_${track.id}",
-                            phaseIndex = (track.id.hashCode() and 0x0F),
-                            bobAmplitudeDp = 1.6.dp,
-                            driftAmplitudeDp = 0.8.dp,
-                            tiltMaxDeg = 0.8f,
-                            maxNudgeDp = 8.dp,
-                        )
                         .rgbFlowGlow(
                             cornerRadius = 6.dp,
                             borderWidth = 1.3.dp,
@@ -445,6 +450,7 @@ fun MiniPlayerBar(
 ) {
     val track = playbackState.currentTrack ?: return
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     var tintColor by remember(track.artworkPath) { mutableStateOf(OffbeatElevated) }
     LaunchedEffect(track.artworkPath) {
         val extracted = PaletteExtractor.extractDominantColor(track.artworkPath, OffbeatElevated)
@@ -453,7 +459,6 @@ fun MiniPlayerBar(
     val animatedBg by animateColorAsState(targetValue = tintColor, label = "miniPlayerBg")
 
     val trackSwipeX = remember { Animatable(0f) }
-    val barExpandDragY = remember { Animatable(0f) }
     var dragVelocityX by remember { mutableFloatStateOf(0f) }
 
     val progressFlowSweep = remember { Animatable(0f) }
@@ -489,12 +494,18 @@ fun MiniPlayerBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .graphicsLayer {
-                translationY = barExpandDragY.value
-                val expandRatio = ((-barExpandDragY.value) / 140f).coerceIn(0f, 0.06f)
-                scaleX = 1f + expandRatio
-                scaleY = 1f + expandRatio
-            }
+            .freeScreenDragSnapBack(
+                dragKey = track.id,
+                onDragReleaseTrigger = { offset ->
+                    if (offset.y < -150f) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onOpenNowPlaying()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            )
             .rgbFlowGlow(
                 cornerRadius = 10.dp,
                 borderWidth = 1.5.dp,
@@ -503,29 +514,6 @@ fun MiniPlayerBar(
                 isHighlighted = playbackState.isPlaying,
             )
             .clip(RoundedCornerShape(10.dp))
-            .pointerInput(track.id) {
-                detectVerticalDragGestures(
-                    onVerticalDrag = { _, dragAmount ->
-                        scope.launch {
-                            val next = (barExpandDragY.value + dragAmount).coerceIn(-120f, 16f)
-                            barExpandDragY.snapTo(next)
-                        }
-                    },
-                    onDragEnd = {
-                        scope.launch {
-                            if (barExpandDragY.value < -52f) {
-                                onOpenNowPlaying()
-                            }
-                            barExpandDragY.animateTo(0f, animationSpec = OffbeatSpring.BouncyFloat)
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            barExpandDragY.animateTo(0f, animationSpec = OffbeatSpring.BouncyFloat)
-                        }
-                    },
-                )
-            }
             .flowClickable(pressedScale = 0.96f, onClick = onOpenNowPlaying)
             .testTag("mini_player_bar"),
         color = animatedBg,
@@ -596,16 +584,7 @@ fun MiniPlayerBar(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .weightlessFloating(
-                                    itemKey = "mini_player_art_${animatedTrack.id}",
-                                    phaseIndex = 3,
-                                    bobAmplitudeDp = 1.8.dp,
-                                    driftAmplitudeDp = 0.9.dp,
-                                    tiltMaxDeg = 0.8f,
-                                    maxNudgeDp = 8.dp,
-                                ),
+                            modifier = Modifier.size(42.dp),
                         ) {
                             AlbumArtImage(
                                 artworkPath = animatedTrack.artworkPath,
@@ -806,11 +785,6 @@ fun OffbeatBottomNavBar(
                         animationSpec = OffbeatSpring.BouncyFloat,
                         label = "navIconBounce_${tab.name}",
                     )
-                    val iconLiftY by animateFloatAsState(
-                        targetValue = if (selected) -3f else 0f,
-                        animationSpec = OffbeatSpring.BouncyFloat,
-                        label = "navIconLift_${tab.name}",
-                    )
 
                     Column(
                         modifier = Modifier
@@ -828,18 +802,9 @@ fun OffbeatBottomNavBar(
                             tint = if (selected) OffbeatGreen else OffbeatGray,
                             modifier = Modifier
                                 .size(24.dp)
-                                .weightlessFloating(
-                                    itemKey = "nav_icon_${tab.name}",
-                                    phaseIndex = tab.ordinal,
-                                    bobAmplitudeDp = 1.5.dp,
-                                    driftAmplitudeDp = 0.8.dp,
-                                    tiltMaxDeg = 1.0f,
-                                    maxNudgeDp = 7.dp,
-                                )
                                 .graphicsLayer {
                                     scaleX = iconBounce
                                     scaleY = iconBounce
-                                    translationY = iconLiftY
                                 },
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -1069,12 +1034,16 @@ fun AddToPlaylistSheet(
                                 .padding(horizontal = 20.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            AlbumArtImage(
-                                artworkPath = item.coverArtworkPath,
+                            PlaylistArtwork(
+                                customCoverPath = item.playlist.customCoverPath,
+                                coverGradientId = item.playlist.coverGradientId,
+                                coverBadge = item.playlist.coverBadge,
+                                fallbackTrackArtPath = item.tracks.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp),
                                 cornerRadius = 6.dp,
                                 decodeSizeDp = 52.dp,
+                                badgeFontSizeSp = 20f,
                             )
                             Spacer(Modifier.width(12.dp))
                             Column {
@@ -1220,6 +1189,8 @@ fun SettingsBottomSheet(
     isLowEndMode: Boolean,
     isSystemLowEnd: Boolean,
     isStartupSoundEnabled: Boolean,
+    glowModeLabel: String = "Flowing Rainbow RGB",
+    sleepTimerLabel: String = "Off",
     onDismiss: () -> Unit,
     onRescanClick: () -> Unit,
     onPickFolderClick: () -> Unit,
@@ -1227,6 +1198,10 @@ fun SettingsBottomSheet(
     onToggleLowEndMode: (Boolean) -> Unit,
     onToggleStartupSound: (Boolean) -> Unit,
     onReplayStartupSound: () -> Unit,
+    onOpenGlowSettings: () -> Unit = {},
+    onOpenAudioEffects: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
     onOpenAboutClick: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -1237,6 +1212,7 @@ fun SettingsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
         ) {
@@ -1252,6 +1228,36 @@ fun SettingsBottomSheet(
                 color = OffbeatGray,
             )
             Spacer(modifier = Modifier.height(18.dp))
+
+            SettingsActionCard(
+                icon = Icons.Filled.ColorLens,
+                title = "Glow & Lighting",
+                subtitle = glowModeLabel,
+                testTag = "settings_glow_button",
+                onClick = {
+                    onDismiss()
+                    onOpenGlowSettings()
+                },
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            SettingsActionCard(
+                icon = Icons.Filled.Tune,
+                title = "Sound, EQ & Sleep Timer",
+                subtitle = if (sleepTimerLabel == "Off") {
+                    "5-band equalizer, bass boost, speed & sleep timer"
+                } else {
+                    "Sleep timer: $sleepTimerLabel"
+                },
+                testTag = "settings_audio_effects_button",
+                onClick = {
+                    onDismiss()
+                    onOpenAudioEffects()
+                },
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             SettingsToggleRow(
                 title = "Demo Mode / Try Sample Tracks",
@@ -1343,6 +1349,40 @@ fun SettingsBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onExportBackup,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = OffbeatWhite),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .testTag("settings_export_backup_button"),
+                ) {
+                    Icon(Icons.Filled.Upload, contentDescription = null, tint = OffbeatGreen, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Export JSON", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onImportBackup,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = OffbeatWhite),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .testTag("settings_import_backup_button"),
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, tint = OffbeatGreen, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import JSON", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             val aboutInteraction = remember { MutableInteractionSource() }
             OutlinedButton(
                 onClick = {
@@ -1361,6 +1401,55 @@ fun SettingsBottomSheet(
                 Icon(Icons.Filled.Info, contentDescription = null, tint = OffbeatGreen)
                 Spacer(Modifier.width(8.dp))
                 Text("About Offbeat & Credits", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsActionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = OffbeatElevated,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = OffbeatGreen,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = OffbeatWhite,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OffbeatGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

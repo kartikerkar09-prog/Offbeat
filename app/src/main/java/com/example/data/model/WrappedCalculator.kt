@@ -5,6 +5,7 @@ import com.example.data.db.TrackEntity
 import com.example.ui.theme.CategoryColors
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 object WrappedCalculator {
 
@@ -105,8 +106,41 @@ object WrappedCalculator {
             ?: genreTotals.maxByOrNull { it.value }?.key
             ?: "Uncategorized"
 
+        val genreBreakdown = genreTotals.entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .map { (genre, secs) ->
+                GenreShareStat(
+                    genre = genre,
+                    percent = ((secs.toDouble() / totalSeconds.coerceAtLeast(1)) * 100.0)
+                        .roundToInt()
+                        .coerceIn(1, 100),
+                    totalSeconds = secs,
+                )
+            }
+
         val peakTime = computePeakTimeOfDay(filtered)
         val streak = computeLongestStreakDays(filtered)
+        val soundStatus = computeSoundStatusVibe(topGenre, peakTime, totalMinutes)
+        val (listeningAge, ageReason) = computeListeningAge(filtered, tracksById, topGenre, nowMs)
+
+        val topArtistName = topArtists.firstOrNull()?.artist
+        val topArtistTrack = if (topArtistName != null) {
+            filtered.filter { it.artist == topArtistName }
+                .groupBy { it.songId }
+                .maxByOrNull { (_, evs) -> evs.sumOf { it.secondsListened } }
+                ?.let { (id, evs) -> tracksById[id]?.title ?: evs.firstOrNull()?.title }
+        } else null
+
+        val topArtistShare = if (topArtists.isNotEmpty() && totalSeconds > 0) {
+            topArtists.first().totalSeconds.toFloat() / totalSeconds.toFloat()
+        } else 0f
+        val fanTier = when {
+            topArtistShare >= 0.40f -> "Top 0.5% Superfan"
+            topArtistShare >= 0.25f -> "Top 1% Listener"
+            topArtistShare >= 0.15f -> "Top 3% Fan"
+            else -> "Core Listener"
+        }
 
         return WrappedStats(
             timeRange = range,
@@ -120,7 +154,71 @@ object WrappedCalculator {
             longestStreakDays = streak,
             uniqueSongsCount = filtered.map { it.songId }.distinct().size,
             uniqueArtistsCount = filtered.map { it.artist }.distinct().size,
+            soundStatusVibe = soundStatus,
+            listeningAge = listeningAge,
+            listeningAgeReason = ageReason,
+            genreBreakdown = genreBreakdown,
+            topArtistTopTrackTitle = topArtistTrack,
+            topArtistFanTier = fanTier,
         )
+    }
+
+    private fun computeSoundStatusVibe(
+        topGenre: String,
+        peakTime: String,
+        totalMinutes: Int,
+    ): String {
+        val g = topGenre.lowercase()
+        return when {
+            peakTime == "Late Night" && (g.contains("synth") || g.contains("lo-fi") || g.contains("ambient")) ->
+                "Midnight Analog Dreamer"
+            g.contains("electronic") || g.contains("house") || g.contains("techno") ->
+                "Kinetic Bass Architect"
+            g.contains("synth") -> "Neon Horizon Cruiser"
+            g.contains("rock") || g.contains("metal") || g.contains("punk") ->
+                "High-Voltage Purist"
+            g.contains("jazz") || g.contains("classical") ->
+                "Velvet Acoustic Connoisseur"
+            totalMinutes >= 300 -> "Obsidian Crate Digger"
+            else -> "Off-Grid Frequency Explorer"
+        }
+    }
+
+    fun computeListeningAge(
+        events: List<ListenEventEntity>,
+        tracksById: Map<String, TrackEntity>,
+        topGenre: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<Int, String> {
+        val currentYear = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.YEAR)
+        val weightedYears = mutableListOf<Pair<Int, Int>>()
+        for (ev in events) {
+            val year = tracksById[ev.songId]?.releaseYear ?: continue
+            if (year in 1950..currentYear) {
+                weightedYears.add(year to ev.secondsListened.coerceAtLeast(1))
+            }
+        }
+        if (weightedYears.isEmpty()) {
+            val g = topGenre.lowercase()
+            return when {
+                g.contains("synth") -> 31 to "Vintage '80s synth DNA"
+                g.contains("lo-fi") || g.contains("hyper") -> 21 to "Raised on modern late-night beats"
+                g.contains("jazz") || g.contains("classic") -> 42 to "Timeless acoustic soul"
+                else -> 25 to "Fresh off-grid tastemaker"
+            }
+        }
+        val totalWeight = weightedYears.sumOf { it.second.toDouble() }.coerceAtLeast(1.0)
+        val avgReleaseYear = weightedYears.sumOf { it.first * it.second.toDouble() } / totalWeight
+        val yearsOld = (currentYear - avgReleaseYear).coerceAtLeast(1.0)
+        // Map track vintage span gently into playful human Listening Age (18..58)
+        val age = (18 + yearsOld * 0.65).roundToInt().coerceIn(18, 58)
+        val decade = ((avgReleaseYear.roundToInt() / 10) * 10)
+        val reason = when {
+            avgReleaseYear < 1995 -> "Raised on '${decade % 100}s classics & warm analog tape"
+            avgReleaseYear < 2012 -> "Golden '${decade % 100}s rotation meets modern clarity"
+            else -> "Anchored in ${avgReleaseYear.roundToInt()} sonic energy & $topGenre"
+        }
+        return age to reason
     }
 
     private fun computePeakTimeOfDay(events: List<ListenEventEntity>): String {
@@ -193,7 +291,6 @@ object LibraryAggregator {
         val mixes = mutableListOf<DailyMix>()
         val usedTrackIds = HashSet<String>()
 
-        // Mixes centered on top artists/genres
         val chunkedArtists = byArtist.chunked(2).take(4)
         chunkedArtists.forEachIndexed { index, group ->
             val primaryTracks = group.flatMap { it.value }.distinctBy { it.id }
@@ -221,7 +318,6 @@ object LibraryAggregator {
             }
         }
 
-        // If library has genres not covered yet, add a Discovery / Genre mix
         val remaining = tracks.filter { it.id !in usedTrackIds }
         if (remaining.isNotEmpty() && mixes.size < 5) {
             val topGenre = remaining.groupBy { it.genre }.maxByOrNull { it.value.size }?.key ?: "Local"
@@ -233,6 +329,105 @@ object LibraryAggregator {
                     accentColor = CategoryColors[mixes.size % CategoryColors.size],
                     tracks = remaining.take(25),
                     coverArtworkPath = remaining.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
+                )
+            )
+        }
+
+        return mixes
+    }
+
+    /**
+     * Generates 100% on-device Smart Mixes directly from local play counts, timestamps, and genre moods.
+     */
+    fun buildSmartMixes(
+        tracks: List<TrackEntity>,
+        events: List<ListenEventEntity>,
+    ): List<DailyMix> {
+        if (tracks.isEmpty()) return emptyList()
+        val tracksById = tracks.associateBy { it.id }
+        val playSecondsBySong = events.groupBy { it.songId }
+            .mapValues { (_, list) -> list.sumOf { it.secondsListened } }
+        val lastPlayedBySong = events.groupBy { it.songId }
+            .mapValues { (_, list) -> list.maxOf { it.dateTimestamp } }
+
+        val mixes = mutableListOf<DailyMix>()
+
+        // 1. On Repeat
+        val onRepeatTracks = playSecondsBySong.entries
+            .sortedByDescending { it.value }
+            .mapNotNull { tracksById[it.key] }
+            .ifEmpty { tracks.take(12) }
+            .take(20)
+        if (onRepeatTracks.isNotEmpty()) {
+            mixes.add(
+                DailyMix(
+                    id = "smart_on_repeat",
+                    title = "On Repeat",
+                    subtitle = "Your highest-rotation tracks right now",
+                    accentColor = CategoryColors[2],
+                    tracks = onRepeatTracks,
+                    coverArtworkPath = onRepeatTracks.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
+                    isSmartMix = true,
+                )
+            )
+        }
+
+        // 2. Recently Added
+        val recentlyAdded = tracks
+            .sortedByDescending { it.dateAddedSec }
+            .take(20)
+        if (recentlyAdded.isNotEmpty()) {
+            mixes.add(
+                DailyMix(
+                    id = "smart_recently_added",
+                    title = "Recently Added",
+                    subtitle = "Newest imports & cached tracks in your library",
+                    accentColor = CategoryColors[8],
+                    tracks = recentlyAdded,
+                    coverArtworkPath = recentlyAdded.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
+                    isSmartMix = true,
+                )
+            )
+        }
+
+        // 3. Forgotten Favorites (liked or previously played, ordered oldest-played first)
+        val forgotten = tracks
+            .sortedWith(
+                compareBy<TrackEntity> { lastPlayedBySong[it.id] ?: 0L }
+                    .thenByDescending { it.isLiked }
+            )
+            .take(20)
+        if (forgotten.isNotEmpty()) {
+            mixes.add(
+                DailyMix(
+                    id = "smart_forgotten_favorites",
+                    title = "Forgotten Favorites",
+                    subtitle = "Gems waiting for another spin",
+                    accentColor = CategoryColors[3],
+                    tracks = forgotten,
+                    coverArtworkPath = forgotten.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
+                    isSmartMix = true,
+                )
+            )
+        }
+
+        // 4. Late Night Chill
+        val chillKeywords = listOf("chill", "lo-fi", "lofi", "ambient", "synth", "deep", "jazz", "soul", "acoustic")
+        val lateNight = tracks.filter { t ->
+            val g = t.genre.lowercase()
+            val title = t.title.lowercase()
+            chillKeywords.any { kw -> g.contains(kw) || title.contains(kw) }
+        }.ifEmpty { tracks.takeLast(12) }.take(20)
+        if (lateNight.isNotEmpty()) {
+            mixes.add(
+                DailyMix(
+                    id = "smart_late_night_chill",
+                    title = "Late Night Chill",
+                    subtitle = "Smooth atmospheric grooves after dark",
+                    accentColor = CategoryColors[9],
+                    tracks = lateNight,
+                    coverArtworkPath = lateNight.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
+                    isSmartMix = true,
                 )
             )
         }
@@ -263,14 +458,12 @@ object LibraryAggregator {
             .filter { it.tracks.isNotEmpty() }
             .map { QuickAccessItem.PlaylistShortcut(it) }
 
-        // Interleave top playlists and top albums up to 5 extra shortcuts (6 total)
         val combined = (playlistShortcuts.take(2) + rankedAlbums).distinctBy { it.id }
         for (item in combined) {
             if (result.size >= 6) break
             result.add(item)
         }
 
-        // Fill remaining if playlists were empty
         for (item in rankedAlbums) {
             if (result.size >= 6) break
             if (result.none { it.id == item.id }) result.add(item)

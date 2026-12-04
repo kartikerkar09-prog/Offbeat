@@ -119,6 +119,7 @@ class LocalAccountManager(private val context: Context) {
         password: String,
         bio: String = "Listening off-grid",
         pendingAvatarUri: Uri? = null,
+        preCroppedAvatarPath: String? = null,
         carryGuestAvatarPath: String? = null,
     ): AuthResult = withContext(Dispatchers.IO) {
         val cleanDisplay = displayName.trim()
@@ -143,6 +144,7 @@ class LocalAccountManager(private val context: Context) {
         val hash = pbkdf2HmacSha256(password, salt)
 
         val savedAvatarPath = when {
+            !preCroppedAvatarPath.isNullOrBlank() -> copyAvatarInternal(preCroppedAvatarPath, newId)
             pendingAvatarUri != null -> saveCroppedAvatarInternal(newId, pendingAvatarUri)
             !carryGuestAvatarPath.isNullOrBlank() -> copyAvatarInternal(carryGuestAvatarPath, newId)
             else -> null
@@ -312,6 +314,28 @@ class LocalAccountManager(private val context: Context) {
         }
         saveSnapshot(current.copy(accounts = updatedAccounts))
         newPath
+    }
+
+    suspend fun updateActiveAvatarFromCroppedFile(croppedFilePath: String): String? = withContext(Dispatchers.IO) {
+        val current = snapshotFlow.first()
+        val activeId = current.activeAccountId ?: return@withContext null
+        val activeRec = current.accounts.firstOrNull { it.id == activeId } ?: return@withContext null
+        val baseCanonical = avatarsDir.canonicalPath + File.separator
+        val candidate = File(croppedFilePath)
+        if (!candidate.canonicalPath.startsWith(baseCanonical) || !candidate.exists()) {
+            return@withContext null
+        }
+        val finalPath = copyAvatarInternal(candidate.absolutePath, activeId) ?: return@withContext null
+        if (candidate.absolutePath != finalPath) {
+            deleteAvatarIfInsideDir(candidate.absolutePath)
+        }
+        activeRec.avatarPath?.let { old -> deleteAvatarIfInsideDir(old) }
+
+        val updatedAccounts = current.accounts.map { rec ->
+            if (rec.id == activeId) rec.copy(avatarPath = finalPath) else rec
+        }
+        saveSnapshot(current.copy(accounts = updatedAccounts))
+        finalPath
     }
 
     suspend fun removeActiveAvatar() = withContext(Dispatchers.IO) {

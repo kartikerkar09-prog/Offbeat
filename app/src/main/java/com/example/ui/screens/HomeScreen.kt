@@ -64,6 +64,7 @@ import com.example.data.model.QuickAccessItem
 import com.example.data.preferences.UserProfile
 import com.example.ui.components.AlbumArtImage
 import com.example.ui.components.LikedSongsArtwork
+import com.example.ui.components.PlaylistArtwork
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.flowCascadeEntrance
 import com.example.ui.components.flowClickable
@@ -85,6 +86,7 @@ fun HomeScreen(
     quickAccessItems: List<QuickAccessItem>,
     recentlyPlayedAlbums: List<AlbumSummary>,
     dailyMixes: List<DailyMix>,
+    smartMixes: List<DailyMix> = emptyList(),
     totalTracksCount: Int,
     isScanning: Boolean,
     hasMediaPermission: Boolean,
@@ -339,6 +341,46 @@ fun HomeScreen(
                         }
                     }
                 }
+
+                // Smart Mixes (On Repeat, Recently Added, Forgotten Favorites, Late Night Chill)
+                if (smartMixes.isNotEmpty()) {
+                    item(key = "home_smart_mixes", contentType = "carousel_section") {
+                        Spacer(modifier = Modifier.height(26.dp))
+                        SectionHeader(
+                            title = "Smart Mixes",
+                            modifier = Modifier.flowCascadeEntrance(
+                                ready = introReady,
+                                waveStep = 0,
+                                baseDelayMs = 880L,
+                            ),
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            itemsIndexed(
+                                items = smartMixes,
+                                key = { _, it -> it.id },
+                                contentType = { _, _ -> "smart_mix_card" },
+                            ) { idx, mix ->
+                                DailyMixCard(
+                                    mix = mix,
+                                    phaseIndex = idx + 20,
+                                    onClick = { onDailyMixClick(mix) },
+                                    modifier = Modifier.flowCascadeEntrance(
+                                        ready = introReady,
+                                        waveStep = idx,
+                                        baseDelayMs = 920L,
+                                        stepDelayMs = 95L,
+                                        fromLeftOffset = 64f,
+                                        fromBottomOffset = 48f,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -526,12 +568,12 @@ private fun QuickAccessGrid(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         rows.forEachIndexed { rowIdx, pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 pair.forEachIndexed { colIdx, item ->
                     val qaIndex = rowIdx * 2 + colIdx
@@ -569,6 +611,16 @@ private fun QuickAccessTile(
     Surface(
         modifier = modifier
             .height(56.dp)
+            .weightlessFloating(
+                itemKey = "qa_card_${item.id}",
+                phaseIndex = phaseIndex,
+                bobAmplitudeDp = 1.6.dp,
+                driftAmplitudeDp = 0.8.dp,
+                tiltMaxDeg = 0.7f,
+                maxNudgeDp = 10.dp,
+                collisionGroup = "home_cards",
+                gapDp = 12.dp,
+            )
             .rgbFlowGlow(
                 cornerRadius = 8.dp,
                 borderWidth = 1.4.dp,
@@ -583,16 +635,7 @@ private fun QuickAccessTile(
         shape = RoundedCornerShape(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val artMod = Modifier
-                .size(56.dp)
-                .weightlessFloating(
-                    itemKey = "qa_art_${item.id}",
-                    phaseIndex = phaseIndex,
-                    bobAmplitudeDp = 1.6.dp,
-                    driftAmplitudeDp = 0.8.dp,
-                    tiltMaxDeg = 0.8f,
-                    maxNudgeDp = 8.dp,
-                )
+            val artMod = Modifier.size(56.dp)
             when (item) {
                 is QuickAccessItem.LikedSongs -> LikedSongsArtwork(
                     modifier = artMod,
@@ -606,12 +649,16 @@ private fun QuickAccessTile(
                     cornerRadius = 0.dp,
                     decodeSizeDp = 64.dp,
                 )
-                is QuickAccessItem.PlaylistShortcut -> AlbumArtImage(
-                    artworkPath = item.playlistWithMeta.coverArtworkPath,
+                is QuickAccessItem.PlaylistShortcut -> PlaylistArtwork(
+                    customCoverPath = item.playlistWithMeta.playlist.customCoverPath,
+                    coverGradientId = item.playlistWithMeta.playlist.coverGradientId,
+                    coverBadge = item.playlistWithMeta.playlist.coverBadge,
+                    fallbackTrackArtPath = item.playlistWithMeta.tracks.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
                     contentDescription = item.title,
                     modifier = artMod,
                     cornerRadius = 0.dp,
                     decodeSizeDp = 64.dp,
+                    badgeFontSizeSp = 20f,
                 )
             }
             Text(
@@ -654,20 +701,22 @@ private fun SquareMediaCard(
     Column(
         modifier = modifier
             .width(140.dp)
+            .weightlessFloating(
+                itemKey = itemKey,
+                phaseIndex = phaseIndex,
+                bobAmplitudeDp = 2.4.dp,
+                driftAmplitudeDp = 1.2.dp,
+                tiltMaxDeg = 1.0f,
+                maxNudgeDp = 10.dp,
+                collisionGroup = "home_cards",
+                gapDp = 12.dp,
+            )
             .clip(RoundedCornerShape(8.dp))
             .flowClickable(pressedScale = 0.94f, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .size(140.dp)
-                .weightlessFloating(
-                    itemKey = itemKey,
-                    phaseIndex = phaseIndex,
-                    bobAmplitudeDp = 2.4.dp,
-                    driftAmplitudeDp = 1.2.dp,
-                    tiltMaxDeg = 1.0f,
-                    maxNudgeDp = 10.dp,
-                )
                 .rgbFlowGlow(
                     cornerRadius = 8.dp,
                     borderWidth = 1.5.dp,
@@ -712,6 +761,16 @@ private fun DailyMixCard(
     Column(
         modifier = modifier
             .width(148.dp)
+            .weightlessFloating(
+                itemKey = "mix_${mix.id}",
+                phaseIndex = phaseIndex,
+                bobAmplitudeDp = 2.6.dp,
+                driftAmplitudeDp = 1.2.dp,
+                tiltMaxDeg = 1.0f,
+                maxNudgeDp = 10.dp,
+                collisionGroup = "home_cards",
+                gapDp = 12.dp,
+            )
             .clip(RoundedCornerShape(10.dp))
             .flowClickable(pressedScale = 0.94f, onClick = onClick)
             .testTag("daily_mix_${mix.id}"),
@@ -719,14 +778,6 @@ private fun DailyMixCard(
         Box(
             modifier = Modifier
                 .size(148.dp)
-                .weightlessFloating(
-                    itemKey = "mix_${mix.id}",
-                    phaseIndex = phaseIndex,
-                    bobAmplitudeDp = 2.6.dp,
-                    driftAmplitudeDp = 1.2.dp,
-                    tiltMaxDeg = 1.0f,
-                    maxNudgeDp = 10.dp,
-                )
                 .rgbFlowGlow(
                     cornerRadius = 10.dp,
                     borderWidth = 1.6.dp,

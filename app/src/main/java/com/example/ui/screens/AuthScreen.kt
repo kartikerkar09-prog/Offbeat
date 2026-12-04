@@ -78,6 +78,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.preferences.UserProfile
+import com.example.ui.components.CropShape
+import com.example.ui.components.ImageCropperDialog
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.SonicPassBadge
 import com.example.ui.components.flowWaveFeedback
@@ -107,7 +109,7 @@ fun AuthScreen(
         displayName: String,
         handle: String,
         password: String,
-        pendingAvatarUri: Uri?,
+        preCroppedAvatarPath: String?,
         transferGuestData: Boolean,
     ) -> Unit,
     onSignInSonicPass: (
@@ -130,13 +132,14 @@ fun AuthScreen(
     var password by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var transferGuestData by rememberSaveable { mutableStateOf(isCurrentlyGuest) }
-    var pendingAvatarUri by remember { mutableStateOf<Uri?>(null) }
+    var croppedAvatarPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var cropperSourceUri by remember { mutableStateOf<Uri?>(null) }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                pendingAvatarUri = uri
+                cropperSourceUri = uri
             }
         },
     )
@@ -144,7 +147,7 @@ fun AuthScreen(
     val submitAction = {
         val shouldTransfer = isCurrentlyGuest && transferGuestData
         if (selectedTab == AuthTab.CREATE) {
-            onCreateSonicPass(displayName, handleInput, password, pendingAvatarUri, shouldTransfer)
+            onCreateSonicPass(displayName, handleInput, password, croppedAvatarPath, shouldTransfer)
         } else {
             onSignInSonicPass(handleInput, password, shouldTransfer)
         }
@@ -296,7 +299,7 @@ fun AuthScreen(
 
                     // Custom Profile Picture upload slot during Create Sonic Pass
                     AnimatedVisibility(visible = selectedTab == AuthTab.CREATE) {
-                        val previewAvatarPath = if (pendingAvatarUri == null && isCurrentlyGuest && transferGuestData) {
+                        val previewAvatarPath = croppedAvatarPath ?: if (isCurrentlyGuest && transferGuestData) {
                             guestAvatarPath
                         } else null
 
@@ -311,7 +314,6 @@ fun AuthScreen(
                                 ProfileAvatar(
                                     avatarPath = previewAvatarPath,
                                     displayName = displayName.ifBlank { "S" },
-                                    pendingUri = pendingAvatarUri,
                                     size = 76.dp,
                                     borderWidth = 2.dp,
                                     contentDescription = "Choose profile photo",
@@ -348,9 +350,9 @@ fun AuthScreen(
                             Spacer(modifier = Modifier.height(5.dp))
                             Text(
                                 text = when {
-                                    pendingAvatarUri != null -> "Photo ready — tap to change"
+                                    croppedAvatarPath != null -> "Cropped photo ready — tap to change"
                                     previewAvatarPath != null -> "Using Guest photo (tap to change)"
-                                    else -> "Tap to add profile picture (optional)"
+                                    else -> "Tap to add & crop profile picture (optional)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = OffbeatGray,
@@ -592,5 +594,20 @@ fun AuthScreen(
                 )
             }
         }
+    }
+
+    val uriToCrop = cropperSourceUri
+    if (uriToCrop != null) {
+        ImageCropperDialog(
+            sourceUri = uriToCrop,
+            cropShape = CropShape.CIRCLE,
+            outputDirName = "avatars",
+            title = "Crop Profile Photo",
+            onDismiss = { cropperSourceUri = null },
+            onCroppedFileSaved = { savedPath ->
+                croppedAvatarPath = savedPath
+                cropperSourceUri = null
+            },
+        )
     }
 }

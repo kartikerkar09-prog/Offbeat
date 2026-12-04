@@ -419,10 +419,12 @@ class PlaybackController(
 
     private fun TrackEntity.toMediaItem(): MediaItem {
         val artUri = artworkPath?.let { path ->
-            if (path.startsWith("content://") || path.startsWith("file://")) {
-                Uri.parse(path)
-            } else {
-                Uri.fromFile(File(path))
+            when {
+                path.startsWith("https://", ignoreCase = true) ||
+                    path.startsWith("content://", ignoreCase = true) ||
+                    path.startsWith("file://", ignoreCase = true) -> Uri.parse(path)
+                path.startsWith("http://", ignoreCase = true) -> Uri.parse("https://" + path.substring(7))
+                else -> Uri.fromFile(File(path))
             }
         }
         val metadata = MediaMetadata.Builder()
@@ -435,9 +437,10 @@ class PlaybackController(
             }
             .build()
 
+        val playbackUri = streamUrl?.takeIf { it.isNotBlank() } ?: uriString
         return MediaItem.Builder()
             .setMediaId(id)
-            .setUri(Uri.parse(uriString))
+            .setUri(Uri.parse(playbackUri))
             .setMediaMetadata(metadata)
             .build()
     }

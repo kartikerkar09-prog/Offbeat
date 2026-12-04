@@ -22,7 +22,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -57,13 +59,18 @@ import androidx.navigation.toRoute
 import com.example.data.db.TrackEntity
 import com.example.data.model.PlaylistWithMeta
 import com.example.ui.components.AddToPlaylistSheet
-import com.example.ui.components.CreateOrRenamePlaylistDialog
+import com.example.ui.components.ArtistDetailModalSheet
+import com.example.ui.components.AudioEffectsSheet
+import com.example.ui.components.CropShape
 import com.example.ui.components.FlowActionConfirmationBanner
+import com.example.ui.components.GlowPickerSheet
+import com.example.ui.components.ImageCropperDialog
 import com.example.ui.components.MainNavTab
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.OffbeatBottomNavBar
 import com.example.ui.components.OffbeatLoadingScreen
 import com.example.ui.components.OffbeatSpring
+import com.example.ui.components.PlaylistEditorSheet
 import com.example.ui.components.ProfileAccountSheet
 import com.example.ui.components.ProvideFloatingEnvironment
 import com.example.ui.components.SettingsBottomSheet
@@ -103,6 +110,8 @@ fun OffbeatAppRoot(
     val safFolders by viewModel.safFolderUris.collectAsStateWithLifecycle()
     val permissionPromptedOnce by viewModel.permissionPromptedOnce.collectAsStateWithLifecycle()
     val isLowEndMode by viewModel.isLowEndPerformanceMode.collectAsStateWithLifecycle()
+    val glowConfig by viewModel.glowConfig.collectAsStateWithLifecycle()
+    val coverPalette by viewModel.coverPaletteColors.collectAsStateWithLifecycle()
     val authInitialized by viewModel.authInitialized.collectAsStateWithLifecycle()
     val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
     val savedProfiles by viewModel.savedProfiles.collectAsStateWithLifecycle()
@@ -182,7 +191,12 @@ fun OffbeatAppRoot(
         }
     }
 
-    ProvideFloatingEnvironment(isLowEndMode = isLowEndMode) {
+    ProvideFloatingEnvironment(
+        isLowEndMode = isLowEndMode,
+        glowConfig = glowConfig,
+        coverPrimaryColor = coverPalette.primary,
+        coverSecondaryColor = coverPalette.secondary,
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -248,6 +262,16 @@ private fun MainOffbeatScaffold(
     val artists by viewModel.artists.collectAsStateWithLifecycle()
     val genres by viewModel.genres.collectAsStateWithLifecycle()
     val dailyMixes by viewModel.dailyMixes.collectAsStateWithLifecycle()
+    val smartMixes by viewModel.smartMixes.collectAsStateWithLifecycle()
+    val glowConfig by viewModel.glowConfig.collectAsStateWithLifecycle()
+    val coverPaletteColors by viewModel.coverPaletteColors.collectAsStateWithLifecycle()
+    val audioEffectsState by viewModel.audioEffectsState.collectAsStateWithLifecycle()
+    val onlineSearchResults by viewModel.onlineSearchResults.collectAsStateWithLifecycle()
+    val isSearchingOnline by viewModel.isSearchingOnline.collectAsStateWithLifecycle()
+    val onlineSearchError by viewModel.onlineSearchError.collectAsStateWithLifecycle()
+    val offlineSavedIds by viewModel.offlineSavedIds.collectAsStateWithLifecycle()
+    val activeArtistProfile by viewModel.activeArtistProfile.collectAsStateWithLifecycle()
+    val isLoadingArtistProfile by viewModel.isLoadingArtistProfile.collectAsStateWithLifecycle()
     val quickAccessItems by viewModel.quickAccessItems.collectAsStateWithLifecycle()
     val recentlyPlayedAlbums by viewModel.recentlyPlayedAlbums.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
@@ -261,11 +285,31 @@ private fun MainOffbeatScaffold(
     val wrappedTimeRange by viewModel.wrappedTimeRange.collectAsStateWithLifecycle()
     val wrappedStats by viewModel.wrappedStats.collectAsStateWithLifecycle()
 
+    var pendingAvatarCropUri by remember { mutableStateOf<Uri?>(null) }
+
     val avatarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                viewModel.updateProfileAvatar(uri)
+                pendingAvatarCropUri = uri
+            }
+        },
+    )
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+        onResult = { uri ->
+            if (uri != null) {
+                viewModel.exportSonicPassBackup(uri)
+            }
+        },
+    )
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                viewModel.importSonicPassBackup(uri)
             }
         },
     )
@@ -273,12 +317,15 @@ private fun MainOffbeatScaffold(
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
+    var showGlowPickerSheet by remember { mutableStateOf(false) }
+    var showAudioEffectsSheet by remember { mutableStateOf(false) }
+    var artistSheetTarget by remember { mutableStateOf<String?>(null) }
     var selectedTrackForMenu by remember { mutableStateOf<TrackEntity?>(null) }
     var selectedPlaylistContextId by remember { mutableStateOf<Long?>(null) }
     var trackToAddToPlaylist by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForInfoDialog by remember { mutableStateOf<TrackEntity?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
-    var playlistToRename by remember { mutableStateOf<PlaylistWithMeta?>(null) }
+    var playlistToEdit by remember { mutableStateOf<PlaylistWithMeta?>(null) }
     var skipDirection by remember { mutableIntStateOf(1) }
 
     var activeFlowMessage by remember { mutableStateOf<String?>(null) }
@@ -362,10 +409,10 @@ private fun MainOffbeatScaffold(
             NavHost(
                 navController = navController,
                 startDestination = OffbeatRoute.Home,
-                enterTransition = { fadeIn(tween(680)) + scaleIn(OffbeatSpring.BouncyFloat, initialScale = 0.95f) },
-                exitTransition = { fadeOut(tween(520)) },
-                popEnterTransition = { fadeIn(tween(680)) + scaleIn(OffbeatSpring.BouncyFloat, initialScale = 0.95f) },
-                popExitTransition = { fadeOut(tween(520)) + scaleOut(OffbeatSpring.BouncyFloat, targetScale = 0.95f) },
+                enterTransition = { fadeIn(tween(420)) + slideInHorizontally(tween(420)) { it / 14 } },
+                exitTransition = { fadeOut(tween(340)) },
+                popEnterTransition = { fadeIn(tween(420)) + slideInHorizontally(tween(420)) { -it / 14 } },
+                popExitTransition = { fadeOut(tween(340)) + slideOutHorizontally(tween(340)) { it / 12 } },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 composable<OffbeatRoute.Home> {
@@ -375,6 +422,7 @@ private fun MainOffbeatScaffold(
                         quickAccessItems = quickAccessItems,
                         recentlyPlayedAlbums = recentlyPlayedAlbums,
                         dailyMixes = dailyMixes,
+                        smartMixes = smartMixes,
                         totalTracksCount = allTracks.size,
                         isScanning = isScanning,
                         hasMediaPermission = viewModel.hasMediaPermission(),
@@ -415,6 +463,10 @@ private fun MainOffbeatScaffold(
                         query = searchQuery,
                         selectedFilter = searchFilter,
                         allTracks = allTracks,
+                        onlineTracks = onlineSearchResults,
+                        isSearchingOnline = isSearchingOnline,
+                        onlineSearchError = onlineSearchError,
+                        offlineSavedIds = offlineSavedIds,
                         artists = artists,
                         albums = albums,
                         playlists = playlists,
@@ -425,8 +477,12 @@ private fun MainOffbeatScaffold(
                         onFilterChange = viewModel::setSearchFilter,
                         onTrackClick = { track, list ->
                             val idx = list.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                            viewModel.playTracks(list, idx, sourceLabel = "Search")
+                            val label = if (track.sourceType == TrackEntity.SOURCE_AUDIUS ||
+                                track.sourceType == TrackEntity.SOURCE_ITUNES_PREVIEW
+                            ) "Online Stream" else "Search"
+                            viewModel.playTracks(list, idx, sourceLabel = label)
                         },
+                        onSaveOfflineClick = viewModel::saveOnlineTrackOffline,
                         onTrackMoreClick = { track ->
                             selectedPlaylistContextId = null
                             selectedTrackForMenu = track
@@ -464,7 +520,7 @@ private fun MainOffbeatScaffold(
                         onPlaylistClick = { pl ->
                             navController.navigate(OffbeatRoute.PlaylistDetail(pl.playlist.id))
                         },
-                        onRenamePlaylist = { pl -> playlistToRename = pl },
+                        onRenamePlaylist = { pl -> playlistToEdit = pl },
                         onDeletePlaylist = { pl -> viewModel.deletePlaylist(pl.playlist.id) },
                         onArtistClick = { artist ->
                             navController.navigate(OffbeatRoute.ArtistDetail(artist.name))
@@ -489,8 +545,10 @@ private fun MainOffbeatScaffold(
                     WrappedScreen(
                         stats = wrappedStats,
                         selectedTimeRange = wrappedTimeRange,
+                        profileHandle = activeProfile?.username ?: "guest",
                         bottomPadding = bottomContentPadding,
                         onTimeRangeChange = viewModel::setWrappedTimeRange,
+                        onPlayPreviewSong = viewModel::playWrappedSongById,
                         onShowMessage = viewModel::showMessage,
                     )
                 }
@@ -551,12 +609,27 @@ private fun MainOffbeatScaffold(
                     val route = entry.toRoute<OffbeatRoute.ArtistDetail>()
                     val artist = artists.find { it.name == route.artistName }
                     val tracks = artist?.tracks.orEmpty()
+                    LaunchedEffect(route.artistName) {
+                        viewModel.loadArtistProfile(route.artistName)
+                    }
+                    val matchedProfile = activeArtistProfile?.takeIf {
+                        it.name.equals(route.artistName, ignoreCase = true)
+                    }
                     CollectionDetailScreen(
                         title = route.artistName,
                         subtitle = "Artist • ${tracks.size} local songs",
-                        artworkPath = artist?.artworkPath,
+                        artworkPath = matchedProfile?.imageUrl ?: artist?.artworkPath,
                         tracks = tracks,
                         currentTrackId = playbackState.currentTrack?.id,
+                        showAboutArtistCard = true,
+                        artistProfile = matchedProfile,
+                        isLoadingArtistProfile = isLoadingArtistProfile,
+                        onToggleFollowArtist = {
+                            viewModel.toggleFollowArtist(
+                                artistName = route.artistName,
+                                imageUrl = matchedProfile?.imageUrl ?: artist?.artworkPath,
+                            )
+                        },
                         bottomPadding = bottomContentPadding,
                         onBack = { navController.popBackStack() },
                         onPlayAll = { shuffle ->
@@ -604,7 +677,7 @@ private fun MainOffbeatScaffold(
 
                 composable<OffbeatRoute.DailyMixDetail> { entry ->
                     val route = entry.toRoute<OffbeatRoute.DailyMixDetail>()
-                    val mix = dailyMixes.find { it.id == route.mixId }
+                    val mix = (dailyMixes + smartMixes).find { it.id == route.mixId }
                     val tracks = mix?.tracks.orEmpty()
                     CollectionDetailScreen(
                         title = mix?.title ?: "Daily Mix",
@@ -638,6 +711,9 @@ private fun MainOffbeatScaffold(
                         title = pl?.playlist?.name ?: "Playlist",
                         subtitle = "Playlist • ${tracks.size} songs",
                         artworkPath = pl?.coverArtworkPath,
+                        customCoverPath = pl?.playlist?.customCoverPath,
+                        coverGradientId = pl?.playlist?.coverGradientId,
+                        coverBadge = pl?.playlist?.coverBadge,
                         isPlaylistEditable = pl != null,
                         tracks = tracks,
                         currentTrackId = playbackState.currentTrack?.id,
@@ -655,7 +731,7 @@ private fun MainOffbeatScaffold(
                         },
                         onTrackSwipeAddToQueue = viewModel::addToQueue,
                         onTrackSwipeToggleLike = viewModel::toggleLike,
-                        onRenamePlaylist = { pl?.let { playlistToRename = it } },
+                        onRenamePlaylist = { pl?.let { playlistToEdit = it } },
                         onDeletePlaylist = {
                             pl?.let {
                                 viewModel.deletePlaylist(it.playlist.id)
@@ -680,6 +756,14 @@ private fun MainOffbeatScaffold(
             }
         }
 
+        // Prefetch artist info while Now Playing is visible
+        LaunchedEffect(showNowPlaying, playbackState.currentTrack?.artist) {
+            val artist = playbackState.currentTrack?.artist
+            if (showNowPlaying && !artist.isNullOrBlank()) {
+                viewModel.loadArtistProfile(artist)
+            }
+        }
+
         // Slide-up full-screen Now Playing Player with spring shared-bounds-style expansion
         AnimatedVisibility(
             visible = showNowPlaying && playbackState.currentTrack != null,
@@ -690,9 +774,16 @@ private fun MainOffbeatScaffold(
                 scaleOut(OffbeatSpring.BouncyFloat, targetScale = 0.92f) +
                 fadeOut(tween(520)),
         ) {
+            val activeTrackArtist = playbackState.currentTrack?.artist
+            val matchedArtistProfile = activeArtistProfile?.takeIf {
+                activeTrackArtist != null && it.name.equals(activeTrackArtist, ignoreCase = true)
+            }
             NowPlayingScreen(
                 playbackState = playbackState,
                 lyricsState = lyricsState,
+                audioEffectsState = audioEffectsState,
+                artistProfile = matchedArtistProfile,
+                isLoadingArtistProfile = isLoadingArtistProfile,
                 skipDirection = skipDirection,
                 onCollapse = { showNowPlaying = false },
                 onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
@@ -711,6 +802,20 @@ private fun MainOffbeatScaffold(
                 onOpenMenu = { track ->
                     selectedPlaylistContextId = null
                     selectedTrackForMenu = track
+                },
+                onOpenAudioEffects = { showAudioEffectsSheet = true },
+                onToggleFollowArtist = {
+                    val targetArtist = activeTrackArtist ?: matchedArtistProfile?.name
+                    if (!targetArtist.isNullOrBlank()) {
+                        viewModel.toggleFollowArtist(
+                            targetArtist,
+                            matchedArtistProfile?.imageUrl ?: playbackState.currentTrack?.artworkPath,
+                        )
+                    }
+                },
+                onOpenArtistDetail = { artistName ->
+                    viewModel.loadArtistProfile(artistName)
+                    artistSheetTarget = artistName
                 },
                 onJumpToQueueIndex = { viewModel.playbackController.jumpToQueueIndex(it) },
                 onMoveQueueItem = { from, to -> viewModel.playbackController.moveQueueItem(from, to) },
@@ -770,24 +875,43 @@ private fun MainOffbeatScaffold(
         )
     }
 
-    // Create Playlist Dialog
+    // Create Playlist Sheet (Custom Cover Photo / Gradient + Badge)
     if (showCreatePlaylistDialog) {
-        CreateOrRenamePlaylistDialog(
-            title = "Create playlist",
-            confirmLabel = "Create",
+        PlaylistEditorSheet(
+            titleText = "Create Playlist",
+            initialName = "",
+            initialCustomCoverPath = null,
+            initialGradientId = null,
+            initialBadge = null,
+            fallbackTrackArtPath = null,
+            confirmButtonLabel = "Create",
             onDismiss = { showCreatePlaylistDialog = false },
-            onConfirm = { name -> viewModel.createPlaylist(name) },
+            onConfirm = { name, customCoverPath, coverGradientId, coverBadge ->
+                viewModel.createPlaylistWithCover(name, customCoverPath, coverGradientId, coverBadge)
+            },
         )
     }
 
-    // Rename Playlist Dialog
-    playlistToRename?.let { pl ->
-        CreateOrRenamePlaylistDialog(
-            title = "Rename playlist",
+    // Edit Playlist Cover & Name Sheet
+    playlistToEdit?.let { pl ->
+        PlaylistEditorSheet(
+            titleText = "Edit Playlist",
             initialName = pl.playlist.name,
-            confirmLabel = "Save",
-            onDismiss = { playlistToRename = null },
-            onConfirm = { name -> viewModel.renamePlaylist(pl.playlist.id, name) },
+            initialCustomCoverPath = pl.playlist.customCoverPath,
+            initialGradientId = pl.playlist.coverGradientId,
+            initialBadge = pl.playlist.coverBadge,
+            fallbackTrackArtPath = pl.coverArtworkPath,
+            confirmButtonLabel = "Save",
+            onDismiss = { playlistToEdit = null },
+            onConfirm = { name, customCoverPath, coverGradientId, coverBadge ->
+                viewModel.updatePlaylistAppearance(
+                    playlistId = pl.playlist.id,
+                    name = name,
+                    customCoverPath = customCoverPath,
+                    coverGradientId = coverGradientId,
+                    coverBadge = coverBadge,
+                )
+            },
         )
     }
 
@@ -796,6 +920,67 @@ private fun MainOffbeatScaffold(
         SongInfoDialog(
             track = track,
             onDismiss = { trackForInfoDialog = null },
+        )
+    }
+
+    // Custom Glow & Lighting Sheet
+    if (showGlowPickerSheet) {
+        GlowPickerSheet(
+            glowConfig = glowConfig,
+            coverPrimaryColor = coverPaletteColors.primary,
+            coverSecondaryColor = coverPaletteColors.secondary,
+            onGlowConfigChanged = viewModel::updateGlowConfig,
+            onDismiss = { showGlowPickerSheet = false },
+        )
+    }
+
+    // Sound, 5-Band EQ, Bass Boost, Speed & Sleep Timer Sheet
+    if (showAudioEffectsSheet) {
+        AudioEffectsSheet(
+            uiState = audioEffectsState,
+            onConfigChanged = viewModel::updateAudioEffectsConfig,
+            onSelectSleepMinutes = viewModel::startSleepTimerMinutes,
+            onSelectSleepEndOfTrack = viewModel::startSleepTimerEndOfTrack,
+            onCancelSleepTimer = viewModel::clearSleepTimer,
+            onVisualizerPermissionGranted = viewModel::onVisualizerPermissionGranted,
+            onDismiss = { showAudioEffectsSheet = false },
+        )
+    }
+
+    // Artist Bio & Info Modal Sheet
+    artistSheetTarget?.let { targetName ->
+        val matched = activeArtistProfile?.takeIf { it.name.equals(targetName, ignoreCase = true) }
+        val hasLocalDiscography = artists.any { it.name.equals(targetName, ignoreCase = true) }
+        ArtistDetailModalSheet(
+            artistName = targetName,
+            profile = matched,
+            isLoading = isLoadingArtistProfile,
+            onToggleFollow = {
+                viewModel.toggleFollowArtist(targetName, matched?.imageUrl)
+            },
+            onOpenArtistDiscography = if (hasLocalDiscography) {
+                {
+                    artistSheetTarget = null
+                    showNowPlaying = false
+                    navController.navigate(OffbeatRoute.ArtistDetail(targetName))
+                }
+            } else null,
+            onDismiss = { artistSheetTarget = null },
+        )
+    }
+
+    // Avatar Cropper Dialog
+    pendingAvatarCropUri?.let { uri ->
+        ImageCropperDialog(
+            sourceUri = uri,
+            cropShape = CropShape.CIRCLE,
+            outputDirName = "avatars",
+            title = "Crop Profile Photo",
+            onDismiss = { pendingAvatarCropUri = null },
+            onCroppedFileSaved = { path ->
+                pendingAvatarCropUri = null
+                viewModel.applyCroppedAvatar(path)
+            },
         )
     }
 
@@ -809,6 +994,8 @@ private fun MainOffbeatScaffold(
             isLowEndMode = isLowEndMode,
             isSystemLowEnd = isSystemLowEnd,
             isStartupSoundEnabled = isStartupSoundEnabled,
+            glowModeLabel = glowConfig.mode.label,
+            sleepTimerLabel = audioEffectsState.sleepTimerLabel,
             onDismiss = { showSettingsSheet = false },
             onRescanClick = { viewModel.rescanLibrary(silent = false) },
             onPickFolderClick = {
@@ -819,6 +1006,15 @@ private fun MainOffbeatScaffold(
             onToggleLowEndMode = { enabled -> viewModel.setLowEndModeEnabled(enabled) },
             onToggleStartupSound = { enabled -> viewModel.setStartupSoundEnabled(enabled) },
             onReplayStartupSound = { viewModel.replayStartupSound() },
+            onOpenGlowSettings = { showGlowPickerSheet = true },
+            onOpenAudioEffects = { showAudioEffectsSheet = true },
+            onExportBackup = {
+                val safeHandle = (activeProfile?.username ?: "guest").replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                backupExportLauncher.launch("offbeat_${safeHandle}_backup.json")
+            },
+            onImportBackup = {
+                backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
             onOpenAboutClick = { navController.navigate(OffbeatRoute.About) },
         )
     }
@@ -834,6 +1030,7 @@ private fun MainOffbeatScaffold(
             likedCount = likedTracks.size,
             isLowEndMode = isLowEndMode,
             isStartupSoundEnabled = isStartupSoundEnabled,
+            glowModeLabel = glowConfig.mode.label,
             onDismiss = { showProfileSheet = false },
             onPickAvatar = {
                 avatarPickerLauncher.launch(
@@ -844,6 +1041,14 @@ private fun MainOffbeatScaffold(
             onUpdateProfileInfo = { name, bio -> viewModel.updateProfileInfo(name, bio) },
             onOpenWrapped = { navigateToTopTab(MainNavTab.WRAPPED) },
             onOpenAbout = { navController.navigate(OffbeatRoute.About) },
+            onOpenGlowSettings = { showGlowPickerSheet = true },
+            onExportBackup = {
+                val safeHandle = profile.username.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                backupExportLauncher.launch("offbeat_${safeHandle}_backup.json")
+            },
+            onImportBackup = {
+                backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
             onOpenSonicPassAuth = { viewModel.openSonicPassAuth() },
             onToggleLowEndMode = { enabled -> viewModel.setLowEndModeEnabled(enabled) },
             onToggleStartupSound = { enabled -> viewModel.setStartupSoundEnabled(enabled) },

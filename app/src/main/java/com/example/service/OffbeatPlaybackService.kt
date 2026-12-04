@@ -42,9 +42,12 @@ class OffbeatPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        val session = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
+        mediaSession = session
+
+        OffbeatAudioEngine.attachSession(this, session, player)
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .build()
@@ -66,6 +69,7 @@ class OffbeatPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        OffbeatAudioEngine.detachSession()
         mediaSession?.run {
             player.release()
             release()

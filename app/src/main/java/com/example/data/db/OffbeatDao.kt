@@ -25,10 +25,13 @@ interface OffbeatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTracks(tracks: List<TrackEntity>)
 
-    @Query("DELETE FROM tracks WHERE id NOT LIKE 'demo_%' AND id NOT IN (:validIds)")
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrack(track: TrackEntity)
+
+    @Query("DELETE FROM tracks WHERE (id LIKE 'ms_%' OR id LIKE 'saf_%') AND id NOT IN (:validIds)")
     suspend fun deleteLocalTracksNotIn(validIds: List<String>)
 
-    @Query("DELETE FROM tracks WHERE id NOT LIKE 'demo_%'")
+    @Query("DELETE FROM tracks WHERE (id LIKE 'ms_%' OR id LIKE 'saf_%')")
     suspend fun deleteAllLocalTracks()
 
     @Query("DELETE FROM tracks WHERE id LIKE 'demo_%'")
@@ -74,6 +77,26 @@ interface OffbeatDao {
 
     @Query("UPDATE playlists SET name = :name, updated_at = :updatedAt WHERE id = :playlistId")
     suspend fun renamePlaylist(playlistId: Long, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query(
+        """
+        UPDATE playlists
+        SET name = :name,
+            custom_cover_path = :customCoverPath,
+            cover_gradient_id = :coverGradientId,
+            cover_badge = :coverBadge,
+            updated_at = :updatedAt
+        WHERE id = :playlistId
+        """
+    )
+    suspend fun updatePlaylistAppearance(
+        playlistId: Long,
+        name: String,
+        customCoverPath: String?,
+        coverGradientId: String?,
+        coverBadge: String?,
+        updatedAt: Long = System.currentTimeMillis(),
+    )
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: Long)
@@ -194,11 +217,27 @@ interface OffbeatDao {
     @Query("DELETE FROM listen_events")
     suspend fun clearAllListenEvents()
 
+    @Query("SELECT * FROM followed_artists ORDER BY followed_at DESC")
+    fun observeFollowedArtists(): Flow<List<FollowedArtistEntity>>
+
+    @Query("SELECT * FROM followed_artists ORDER BY followed_at DESC")
+    suspend fun getFollowedArtistsOnce(): List<FollowedArtistEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFollowedArtist(artist: FollowedArtistEntity)
+
+    @Query("DELETE FROM followed_artists WHERE artist_name = :artistName")
+    suspend fun unfollowArtist(artistName: String)
+
+    @Query("DELETE FROM followed_artists")
+    suspend fun clearAllFollowedArtists()
+
     @Transaction
     suspend fun clearUserWorkspaceData() {
         clearAllTrackLikes()
         clearAllPlaylistTrackRefs()
         clearAllPlaylists()
         clearAllListenEvents()
+        clearAllFollowedArtists()
     }
 }

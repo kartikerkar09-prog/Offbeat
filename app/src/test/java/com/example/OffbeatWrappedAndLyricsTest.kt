@@ -2,16 +2,20 @@ package com.example
 
 import com.example.data.db.ListenEventEntity
 import com.example.data.db.TrackEntity
+import com.example.data.model.GlowColorHelpers
 import com.example.data.model.LibraryAggregator
 import com.example.data.model.WrappedCalculator
 import com.example.data.model.WrappedTimeRange
 import com.example.data.preferences.AccountDataVault
 import com.example.data.preferences.AccountVaultSnapshot
+import com.example.data.preferences.BackupImportResult
 import com.example.data.preferences.LocalAccountManager
 import com.example.data.preferences.LocalAccountManager.Companion.toHex
+import com.example.data.preferences.SonicPassBackupManager
 import com.example.data.preferences.VaultListenEvent
 import com.example.data.preferences.VaultPlaylist
 import com.example.data.preferences.VaultPreferences
+import com.example.data.remote.OnlineMusicClient
 import com.example.data.scanner.LyricsLoader
 import com.example.data.scanner.LyricsResult
 import com.example.service.StartupSoundPlayer
@@ -320,5 +324,108 @@ class OffbeatWrappedAndLyricsTest {
         assertEquals(true, merged.preferences.demoModeEnabled)
         assertEquals(false, merged.preferences.lowEndModeOverride)
         assertFalse(merged.preferences.startupSoundEnabled)
+    }
+
+    @Test
+    fun glowColorHelpers_parsesAndFormatsHexRgbAccurately() {
+        val parsed = GlowColorHelpers.parseHexRgb("#1DB954")
+        assertNotNull(parsed)
+        assertEquals(0xFF1DB954.toInt(), parsed)
+        assertEquals("#1DB954", GlowColorHelpers.formatHexRgb(parsed!!))
+
+        val parsedNoHash = GlowColorHelpers.parseHexRgb(" 00f0ff ")
+        assertEquals(0xFF00F0FF.toInt(), parsedNoHash)
+        assertEquals("#00F0FF", GlowColorHelpers.formatHexRgb(parsedNoHash!!))
+
+        assertNull(GlowColorHelpers.parseHexRgb("#123"))
+        assertNull(GlowColorHelpers.parseHexRgb("ZZZZZZ"))
+    }
+
+    @Test
+    fun libraryAggregator_buildsSmartMixesWithExpectedCategories() {
+        val tracks = listOf(
+            track("1", "Midnight Chill", "Kavinsky", "OutRun", "Synthwave").copy(isLiked = true, dateAddedSec = 500L),
+            track("2", "Lo-Fi Sunset", "Nujabes", "Modal Soul", "Lo-Fi Beats").copy(dateAddedSec = 900L),
+            track("3", "Neon Bass", "M83", "Hurry Up", "Electronic").copy(dateAddedSec = 700L),
+        )
+        val events = listOf(
+            ListenEventEntity(songId = "3", title = "Neon Bass", artist = "M83", album = "Hurry Up", genre = "Electronic", secondsListened = 240, isQualifiedPlay = true, dateTimestamp = 10_000L),
+            ListenEventEntity(songId = "1", title = "Midnight Chill", artist = "Kavinsky", album = "OutRun", genre = "Synthwave", secondsListened = 90, isQualifiedPlay = true, dateTimestamp = 5_000L),
+        )
+
+        val smart = LibraryAggregator.buildSmartMixes(tracks, events)
+        assertEquals(4, smart.size)
+        assertTrue(smart.all { it.isSmartMix })
+        val titles = smart.map { it.title }
+        assertTrue("On Repeat" in titles)
+        assertTrue("Recently Added" in titles)
+        assertTrue("Forgotten Favorites" in titles)
+        assertTrue("Late Night Chill" in titles)
+        assertEquals("3", smart.first { it.title == "On Repeat" }.tracks.first().id)
+        assertEquals("2", smart.first { it.title == "Recently Added" }.tracks.first().id)
+    }
+
+    @Test
+    fun wrappedCalculator_computesVibeListeningAgeGenreBreakdownAndFanTier() {
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 20, 23, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val ts = cal.timeInMillis
+        val tracks = listOf(
+            track("1", "Nightcall", "Kavinsky", "OutRun", "Synthwave").copy(releaseYear = 2010),
+            track("2", "Turbo", "Kavinsky", "OutRun", "Synthwave").copy(releaseYear = 2010),
+            track("3", "Ambient Rain", "Biosphere", "Substrata", "Ambient").copy(releaseYear = 1997),
+        ).associateBy { it.id }
+
+        val events = listOf(
+            ListenEventEntity(songId = "1", title = "Nightcall", artist = "Kavinsky", album = "OutRun", genre = "Synthwave", secondsListened = 220, isQualifiedPlay = true, dateTimestamp = ts),
+            ListenEventEntity(songId = "2", title = "Turbo", artist = "Kavinsky", album = "OutRun", genre = "Synthwave", secondsListened = 120, isQualifiedPlay = true, dateTimestamp = ts + 60_000L),
+            ListenEventEntity(songId = "3", title = "Ambient Rain", artist = "Biosphere", album = "Substrata", genre = "Ambient", secondsListened = 60, isQualifiedPlay = true, dateTimestamp = ts + 120_000L),
+        )
+
+        val stats = WrappedCalculator.compute(events, tracks, WrappedTimeRange.ALL_TIME, nowMs = ts + 200_000L)
+        assertEquals("Late Night", stats.peakTimeOfDay)
+        assertEquals("Midnight Analog Dreamer", stats.soundStatusVibe)
+        assertTrue(stats.listeningAge in 20..45)
+        assertTrue(stats.listeningAgeReason.isNotBlank())
+        assertEquals(2, stats.genreBreakdown.size)
+        assertEquals("Synthwave", stats.genreBreakdown.first().genre)
+        assertEquals("Nightcall", stats.topArtistTopTrackTitle)
+        assertEquals("Top 0.5% Superfan", stats.topArtistFanTier)
+    }
+
+    @Test
+    fun sonicPassBackupManager_roundTripsValidJsonAndRejectsCorruptInput() {
+        val vault = AccountVaultSnapshot(
+            likedTrackTimestamps = mapOf("demo_1" to 1_700_000_000L),
+            playlists = listOf(
+                VaultPlaylist(
+                    name = "Night Grid",
+                    createdAt = 100L,
+                    updatedAt = 200L,
+                    trackIds = listOf("demo_1", "demo_2"),
+                    coverGradientId = "emerald",
+                    coverBadge = "⚡",
+                )
+            ),
+        )
+
+        val encoded = SonicPassBackupManager.encodeBackupJson("Sky Listener", "sky_cool_guy", vault)
+        val parsed = SonicPassBackupManager.parseAndValidateBackup(encoded)
+        assertTrue(parsed is BackupImportResult.Success)
+        val envelope = (parsed as BackupImportResult.Success).envelope
+        assertEquals("Sky Listener", envelope.displayName)
+        assertEquals("sky_cool_guy", envelope.username)
+        assertEquals(1_700_000_000L, envelope.vault.likedTrackTimestamps["demo_1"])
+        assertEquals("emerald", envelope.vault.playlists.single().coverGradientId)
+        assertEquals("⚡", envelope.vault.playlists.single().coverBadge)
+
+        assertTrue(SonicPassBackupManager.parseAndValidateBackup("") is BackupImportResult.Error)
+        assertTrue(SonicPassBackupManager.parseAndValidateBackup("{not valid json") is BackupImportResult.Error)
+        assertTrue(
+            SonicPassBackupManager.parseAndValidateBackup("""{"schemaVersion":99,"username":"test"}""")
+                is BackupImportResult.Error
+        )
     }
 }

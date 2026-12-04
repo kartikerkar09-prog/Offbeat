@@ -9,8 +9,12 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AudioEffectsConfig
+import com.example.data.model.GlowConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.offbeatDataStore: DataStore<Preferences> by preferencesDataStore(name = "offbeat_prefs")
 
@@ -27,6 +31,13 @@ class OffbeatPreferences(private val context: Context) {
         val DEMO_PLAYLIST_IDS = stringSetPreferencesKey("demo_playlist_ids")
         val LOW_END_MODE_OVERRIDE = booleanPreferencesKey("low_end_mode_override")
         val STARTUP_SOUND_ENABLED = booleanPreferencesKey("startup_sound_enabled")
+        val GLOW_CONFIG_JSON = stringPreferencesKey("glow_config_json")
+        val AUDIO_EFFECTS_CONFIG_JSON = stringPreferencesKey("audio_effects_config_json")
+    }
+
+    private val jsonCodec = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
     }
 
     val onboardingCompleted: Flow<Boolean> = context.offbeatDataStore.data.map { prefs ->
@@ -49,7 +60,6 @@ class OffbeatPreferences(private val context: Context) {
         prefs[Keys.LAST_SCAN_TIMESTAMP] ?: 0L
     }
 
-    /** null = not yet explicitly set by user or auto-fallback */
     val demoModeEnabled: Flow<Boolean?> = context.offbeatDataStore.data.map { prefs ->
         prefs[Keys.DEMO_MODE_ENABLED]
     }
@@ -58,13 +68,30 @@ class OffbeatPreferences(private val context: Context) {
         (prefs[Keys.DEMO_PLAYLIST_IDS] ?: emptySet()).mapNotNull { it.toLongOrNull() }.toSet()
     }
 
-    /** null = auto-detect via ActivityManager.isLowRamDevice / PowerManager.isPowerSaveMode */
     val lowEndModeOverride: Flow<Boolean?> = context.offbeatDataStore.data.map { prefs ->
         prefs[Keys.LOW_END_MODE_OVERRIDE]
     }
 
     val startupSoundEnabled: Flow<Boolean> = context.offbeatDataStore.data.map { prefs ->
         prefs[Keys.STARTUP_SOUND_ENABLED] ?: true
+    }
+
+    val glowConfig: Flow<GlowConfig> = context.offbeatDataStore.data.map { prefs ->
+        val raw = prefs[Keys.GLOW_CONFIG_JSON]
+        if (raw.isNullOrBlank()) {
+            GlowConfig()
+        } else {
+            runCatching { jsonCodec.decodeFromString<GlowConfig>(raw) }.getOrDefault(GlowConfig())
+        }
+    }
+
+    val audioEffectsConfig: Flow<AudioEffectsConfig> = context.offbeatDataStore.data.map { prefs ->
+        val raw = prefs[Keys.AUDIO_EFFECTS_CONFIG_JSON]
+        if (raw.isNullOrBlank()) {
+            AudioEffectsConfig()
+        } else {
+            runCatching { jsonCodec.decodeFromString<AudioEffectsConfig>(raw) }.getOrDefault(AudioEffectsConfig())
+        }
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
@@ -135,6 +162,18 @@ class OffbeatPreferences(private val context: Context) {
     suspend fun setStartupSoundEnabled(enabled: Boolean) {
         context.offbeatDataStore.edit { prefs ->
             prefs[Keys.STARTUP_SOUND_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setGlowConfig(config: GlowConfig) {
+        context.offbeatDataStore.edit { prefs ->
+            prefs[Keys.GLOW_CONFIG_JSON] = jsonCodec.encodeToString(config)
+        }
+    }
+
+    suspend fun setAudioEffectsConfig(config: AudioEffectsConfig) {
+        context.offbeatDataStore.edit { prefs ->
+            prefs[Keys.AUDIO_EFFECTS_CONFIG_JSON] = jsonCodec.encodeToString(config)
         }
     }
 }

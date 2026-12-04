@@ -27,20 +27,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -54,6 +61,7 @@ import com.example.data.model.ArtistSummary
 import com.example.data.model.GenreCategory
 import com.example.data.model.PlaylistWithMeta
 import com.example.ui.components.AlbumArtImage
+import com.example.ui.components.PlaylistArtwork
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.flowClickable
 import com.example.ui.components.flowWaveFeedback
@@ -79,12 +87,17 @@ fun SearchScreen(
     genres: List<GenreCategory>,
     currentTrackId: String?,
     bottomPadding: PaddingValues,
+    onlineTracks: List<TrackEntity> = emptyList(),
+    isSearchingOnline: Boolean = false,
+    onlineSearchError: String? = null,
+    offlineSavedIds: Set<String> = emptySet(),
     onQueryChange: (String) -> Unit,
     onFilterChange: (SearchFilter) -> Unit,
     onTrackClick: (TrackEntity, List<TrackEntity>) -> Unit,
     onTrackMoreClick: (TrackEntity) -> Unit,
     onTrackSwipeAddToQueue: (TrackEntity) -> Unit,
     onTrackSwipeToggleLike: (TrackEntity) -> Unit,
+    onSaveOfflineClick: (TrackEntity) -> Unit = {},
     onArtistClick: (ArtistSummary) -> Unit,
     onAlbumClick: (AlbumSummary) -> Unit,
     onPlaylistClick: (PlaylistWithMeta) -> Unit,
@@ -380,12 +393,16 @@ fun SearchScreen(
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            AlbumArtImage(
-                                artworkPath = pl.coverArtworkPath,
+                            PlaylistArtwork(
+                                customCoverPath = pl.playlist.customCoverPath,
+                                coverGradientId = pl.playlist.coverGradientId,
+                                coverBadge = pl.playlist.coverBadge,
+                                fallbackTrackArtPath = pl.tracks.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
                                 contentDescription = pl.playlist.name,
                                 modifier = Modifier.size(50.dp),
                                 cornerRadius = 6.dp,
                                 decodeSizeDp = 56.dp,
+                                badgeFontSizeSp = 18f,
                             )
                             Spacer(Modifier.width(12.dp))
                             Column {
@@ -405,7 +422,7 @@ fun SearchScreen(
                 }
 
                 if (showSongs && filteredTracks.isNotEmpty()) {
-                    item(key = "sec_songs", contentType = "section_title") { SearchSectionTitle("Songs") }
+                    item(key = "sec_songs", contentType = "section_title") { SearchSectionTitle("Local Songs") }
                     items(
                         items = filteredTracks,
                         key = { it.id },
@@ -422,7 +439,50 @@ fun SearchScreen(
                     }
                 }
 
-                val hasAnyMatch = (showSongs && filteredTracks.isNotEmpty()) ||
+                if (showSongs && (isSearchingOnline || onlineTracks.isNotEmpty() || !onlineSearchError.isNullOrBlank())) {
+                    item(key = "sec_online_streams", contentType = "section_title") {
+                        SearchSectionTitle("Online Streams (Audius & Previews)")
+                    }
+                    if (isSearchingOnline) {
+                        item(key = "online_loading", contentType = "progress") {
+                            LinearProgressIndicator(
+                                color = OffbeatGreen,
+                                trackColor = OffbeatElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    } else if (onlineTracks.isNotEmpty()) {
+                        items(
+                            items = onlineTracks,
+                            key = { "online_${it.id}" },
+                            contentType = { "online_track_row" },
+                        ) { onlineTrack ->
+                            val isSavedOffline = onlineTrack.id in offlineSavedIds ||
+                                onlineTrack.sourceType == TrackEntity.SOURCE_LOCAL_CACHED
+                            OnlineTrackRowItem(
+                                track = onlineTrack,
+                                isCurrentlyPlaying = onlineTrack.id == currentTrackId,
+                                isSavedOffline = isSavedOffline,
+                                onClick = { onTrackClick(onlineTrack, onlineTracks) },
+                                onSaveOffline = { onSaveOfflineClick(onlineTrack) },
+                                onMoreClick = { onTrackMoreClick(onlineTrack) },
+                            )
+                        }
+                    } else if (!onlineSearchError.isNullOrBlank()) {
+                        item(key = "online_error_hint", contentType = "empty_hint") {
+                            Text(
+                                text = onlineSearchError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OffbeatGray,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+
+                val hasAnyMatch = (showSongs && (filteredTracks.isNotEmpty() || onlineTracks.isNotEmpty() || isSearchingOnline)) ||
                     (showArtists && filteredArtists.isNotEmpty()) ||
                     (showAlbums && filteredAlbums.isNotEmpty()) ||
                     (showPlaylists && filteredPlaylists.isNotEmpty())
@@ -430,7 +490,7 @@ fun SearchScreen(
                 if (!hasAnyMatch) {
                     item(key = "search_no_results", contentType = "empty_hint") {
                         Text(
-                            text = "No results found for \"$query\" in your local library.",
+                            text = "No results found for \"$query\" in your local library or online streams.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = OffbeatGray,
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
@@ -438,6 +498,119 @@ fun SearchScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OnlineTrackRowItem(
+    track: TrackEntity,
+    isCurrentlyPlaying: Boolean,
+    isSavedOffline: Boolean,
+    onClick: () -> Unit,
+    onSaveOffline: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val isAudius = track.sourceType == TrackEntity.SOURCE_AUDIUS
+    val badgeText = when {
+        isSavedOffline -> "Saved Offline"
+        isAudius -> "Full Stream"
+        else -> "30s Preview"
+    }
+    val badgeBg = when {
+        isSavedOffline -> Color(0xFF132E1D)
+        isAudius -> Color(0xFF162C3C)
+        else -> OffbeatElevated
+    }
+    val badgeColor = when {
+        isSavedOffline -> OffbeatGreen
+        isAudius -> Color(0xFF56CCF2)
+        else -> OffbeatGray
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .flowClickable(pressedScale = 0.96f, onClick = onClick)
+            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+            .testTag("online_track_row_${track.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AlbumArtImage(
+            artworkPath = track.artworkPath,
+            contentDescription = "${track.title} cover",
+            modifier = Modifier.size(50.dp),
+            cornerRadius = 6.dp,
+            decodeSizeDp = 56.dp,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isCurrentlyPlaying) {
+                    Icon(
+                        imageVector = Icons.Filled.GraphicEq,
+                        contentDescription = "Now playing",
+                        tint = OffbeatGreen,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .padding(end = 4.dp),
+                    )
+                }
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (isCurrentlyPlaying) OffbeatGreen else OffbeatWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OffbeatGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = badgeBg,
+                    shape = CircleShape,
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        IconButton(
+            onClick = { if (!isSavedOffline) onSaveOffline() },
+            enabled = !isSavedOffline,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("online_save_${track.id}"),
+        ) {
+            Icon(
+                imageVector = if (isSavedOffline) Icons.Filled.CloudDone else Icons.Filled.CloudDownload,
+                contentDescription = if (isSavedOffline) "Saved offline" else "Save offline",
+                tint = if (isSavedOffline) OffbeatGreen else OffbeatWhite,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        IconButton(
+            onClick = onMoreClick,
+            modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = "Track options",
+                tint = OffbeatGray,
+            )
         }
     }
 }

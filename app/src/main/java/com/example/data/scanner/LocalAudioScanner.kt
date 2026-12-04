@@ -171,6 +171,7 @@ class LocalAudioScanner(private val context: Context) {
                     mimeType = mimeType,
                     bitrateKbps = extracted.bitrateKbps,
                     fileSizeBytes = msSize,
+                    releaseYear = extracted.releaseYear,
                 )
             }
         }
@@ -221,6 +222,7 @@ class LocalAudioScanner(private val context: Context) {
                     mimeType = mime,
                     bitrateKbps = extracted.bitrateKbps,
                     fileSizeBytes = child.length(),
+                    releaseYear = extracted.releaseYear,
                 )
             }
         }
@@ -235,6 +237,7 @@ class LocalAudioScanner(private val context: Context) {
         val durationMs: Long,
         val artworkPath: String?,
         val bitrateKbps: Int,
+        val releaseYear: Int?,
     )
 
     private fun extractMetadata(
@@ -255,6 +258,7 @@ class LocalAudioScanner(private val context: Context) {
         var trackNo = fallbackTrackNo
         var durationMs = fallbackDurationMs
         var bitrateKbps = 0
+        var releaseYear: Int? = null
         var embeddedArt: ByteArray? = null
 
         try {
@@ -284,6 +288,9 @@ class LocalAudioScanner(private val context: Context) {
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
                 ?.toIntOrNull()?.takeIf { it > 0 }?.let { bitrateKbps = it / 1000 }
 
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                ?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1920..2100 }?.let { releaseYear = it }
+
             embeddedArt = retriever.embeddedPicture
         } catch (_: Exception) {
             // Fall back to MediaStore columns if retriever fails on a specific codec/file
@@ -306,6 +313,7 @@ class LocalAudioScanner(private val context: Context) {
             durationMs = durationMs,
             artworkPath = artworkPath,
             bitrateKbps = bitrateKbps,
+            releaseYear = releaseYear,
         )
     }
 

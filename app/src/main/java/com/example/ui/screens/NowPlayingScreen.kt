@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -45,13 +46,17 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
@@ -99,10 +104,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -110,9 +119,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.db.TrackEntity
+import com.example.data.model.ArtistProfileInfo
+import com.example.data.model.AudioEffectsUiState
 import com.example.data.scanner.LyricsResult
 import com.example.service.PlaybackUiState
 import com.example.service.RepeatMode
+import com.example.ui.components.AboutArtistCard
 import com.example.ui.components.AlbumArtImage
 import com.example.ui.components.AnimatedLikeHeartButton
 import com.example.ui.components.FlowPulseRings
@@ -137,6 +149,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
@@ -144,6 +157,9 @@ fun NowPlayingScreen(
     playbackState: PlaybackUiState,
     lyricsState: LyricsUiState,
     skipDirection: Int = 1,
+    audioEffectsState: AudioEffectsUiState = AudioEffectsUiState(),
+    artistProfile: ArtistProfileInfo? = null,
+    isLoadingArtistProfile: Boolean = false,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -157,6 +173,9 @@ fun NowPlayingScreen(
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
     onRefreshLyrics: (TrackEntity) -> Unit = {},
+    onOpenAudioEffects: () -> Unit = {},
+    onToggleFollowArtist: () -> Unit = {},
+    onOpenArtistDetail: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onCollapse)
 
@@ -299,6 +318,7 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -416,7 +436,7 @@ fun NowPlayingScreen(
                 onSelectLyrics = { showLiveLyricsInline = it },
             )
 
-            Spacer(modifier = Modifier.weight(0.35f))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Main Stage: Swaps smoothly between 3D Vinyl Album Stage and Spotify-Style Live Lyrics
             AnimatedContent(
@@ -428,6 +448,7 @@ fun NowPlayingScreen(
                 label = "nowPlayingMainStage",
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 360.dp)
                     .padding(horizontal = 8.dp)
                     .aspectRatio(1f),
             ) { isLyricsView ->
@@ -524,6 +545,14 @@ fun NowPlayingScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
+                            if (!isLowEnd && playbackState.isPlaying) {
+                                CircularVisualizerRing(
+                                    bands = audioEffectsState.visualizerBands,
+                                    accentColor = dominantColor,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+
                             // Glossy spinning vinyl disc emerging from behind the cover
                             GlossyVinylDisc(
                                 modifier = Modifier
@@ -583,7 +612,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.55f))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Title + Artist (steady & readable; horizontal flow arc on track skip) + Animated Heart
             Row(
@@ -619,6 +648,11 @@ fun NowPlayingScreen(
                             color = OffbeatGray,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onOpenArtistDetail(animatedTrack.artist) }
+                                .padding(vertical = 2.dp)
+                                .testTag("now_playing_artist_button"),
                         )
                     }
                 }
@@ -883,7 +917,7 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Bottom bar: Live Lyrics toggle & Queue
+            // Bottom bar: Live Lyrics toggle, EQ/Timer, and Queue
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -934,6 +968,38 @@ fun NowPlayingScreen(
                     )
                 }
 
+                val hasTimerOrFx = audioEffectsState.effectsEnabled || audioEffectsState.sleepTimerLabel != "Off"
+                Row(
+                    modifier = Modifier
+                        .rgbFlowGlow(
+                            cornerRadius = 20.dp,
+                            borderWidth = 1.4.dp,
+                            glowAlpha = if (hasTimerOrFx) 0.82f else 0.45f,
+                            auraAlpha = if (hasTimerOrFx) 0.24f else 0.12f,
+                            phaseOffsetDeg = 135f,
+                            isHighlighted = hasTimerOrFx,
+                        )
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (hasTimerOrFx) OffbeatGreen.copy(alpha = 0.15f) else Color.Transparent)
+                        .flowClickable(pressedScale = 0.94f, onClick = onOpenAudioEffects)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("now_playing_effects_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Equalizer,
+                        contentDescription = "Sound Effects and Sleep Timer",
+                        tint = if (hasTimerOrFx) OffbeatGreen else OffbeatWhite,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (audioEffectsState.sleepTimerLabel != "Off") audioEffectsState.sleepTimerLabel else "EQ",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (hasTimerOrFx) OffbeatGreen else OffbeatWhite,
+                    )
+                }
+
                 Row(
                     modifier = Modifier
                         .rgbFlowGlow(
@@ -971,6 +1037,17 @@ fun NowPlayingScreen(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            AboutArtistCard(
+                profile = artistProfile,
+                isLoading = isLoadingArtistProfile,
+                onToggleFollow = onToggleFollowArtist,
+                onOpenArtistDetail = { onOpenArtistDetail(track.artist) },
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
@@ -1446,6 +1523,41 @@ private fun ControlWithActiveDot(
     }
 }
 
+@Composable
+private fun CircularVisualizerRing(
+    bands: List<Float>,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val barCount = 24
+    val safeBands = if (bands.isEmpty()) List(barCount) { 0.08f } else bands
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val innerR = size.minDimension * 0.435f
+        val maxLen = size.minDimension * 0.085f
+        val strokeW = 3.2.dp.toPx()
+
+        for (i in 0 until barCount) {
+            val mag = safeBands[i % safeBands.size].coerceIn(0.05f, 1f)
+            val angleRad = ((i.toFloat() / barCount) * 2.0 * PI) - (PI / 2.0)
+            val cosA = cos(angleRad).toFloat()
+            val sinA = sin(angleRad).toFloat()
+            val len = maxLen * (0.18f + mag * 0.82f)
+            val start = Offset(cx + cosA * innerR, cy + sinA * innerR)
+            val end = Offset(cx + cosA * (innerR + len), cy + sinA * (innerR + len))
+            val color = lerp(OffbeatGreen, accentColor, (i % 6) / 5f).copy(alpha = 0.45f + mag * 0.50f)
+            drawLine(
+                color = color,
+                start = start,
+                end = end,
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QueueBottomSheet(
@@ -1456,6 +1568,11 @@ private fun QueueBottomSheet(
     onRemoveItem: (Int) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val stepHeightPx = with(density) { 56.dp.toPx() }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1468,12 +1585,24 @@ private fun QueueBottomSheet(
                 .height(480.dp)
                 .padding(bottom = 16.dp),
         ) {
-            Text(
-                text = "Up Next Queue",
-                style = MaterialTheme.typography.titleLarge,
-                color = OffbeatWhite,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Up Next Queue",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = OffbeatWhite,
+                )
+                Text(
+                    text = "Drag handle • Swipe to remove",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OffbeatGray,
+                )
+            }
             HorizontalDivider(color = OffbeatDivider)
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -1485,14 +1614,89 @@ private fun QueueBottomSheet(
                     contentType = { _, _ -> "queue_item" },
                 ) { index, item ->
                     val isCurrent = index == playbackState.currentIndex
+                    val swipeX = remember(item.id, index) { Animatable(0f) }
+                    var currentDragIdx by remember(index) { mutableIntStateOf(index) }
+                    var accDragY by remember { mutableFloatStateOf(0f) }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .graphicsLayer {
+                                translationX = swipeX.value
+                                alpha = (1f - (abs(swipeX.value) / 360f)).coerceIn(0.3f, 1f)
+                            }
+                            .then(
+                                if (!isCurrent) {
+                                    Modifier.pointerInput(item.id, index) {
+                                        detectHorizontalDragGestures(
+                                            onHorizontalDrag = { _, dragAmount ->
+                                                scope.launch {
+                                                    swipeX.snapTo((swipeX.value + dragAmount).coerceIn(-320f, 320f))
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                scope.launch {
+                                                    if (abs(swipeX.value) > 140f) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        onRemoveItem(index)
+                                                    } else {
+                                                        swipeX.animateTo(0f, OffbeatSpring.BouncyFloat)
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                scope.launch { swipeX.animateTo(0f, OffbeatSpring.BouncyFloat) }
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .background(if (isCurrent) OffbeatElevated else Color.Transparent)
                             .flowClickable(pressedScale = 0.94f) { onJumpToIndex(index) }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (!isCurrent) {
+                            Icon(
+                                imageVector = Icons.Filled.DragHandle,
+                                contentDescription = "Drag to reorder",
+                                tint = OffbeatGray,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .pointerInput(item.id, index, playbackState.queue.size) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                currentDragIdx = index
+                                                accDragY = 0f
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                accDragY += dragAmount
+                                                if (accDragY > stepHeightPx && currentDragIdx < playbackState.queue.lastIndex) {
+                                                    val nextIdx = currentDragIdx + 1
+                                                    if (nextIdx != playbackState.currentIndex) {
+                                                        onMoveItem(currentDragIdx, nextIdx)
+                                                        currentDragIdx = nextIdx
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    accDragY = 0f
+                                                } else if (accDragY < -stepHeightPx && currentDragIdx > 0) {
+                                                    val prevIdx = currentDragIdx - 1
+                                                    if (prevIdx != playbackState.currentIndex) {
+                                                        onMoveItem(currentDragIdx, prevIdx)
+                                                        currentDragIdx = prevIdx
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    accDragY = 0f
+                                                }
+                                            },
+                                        )
+                                    },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         AlbumArtImage(
                             artworkPath = item.artworkPath,
                             contentDescription = null,

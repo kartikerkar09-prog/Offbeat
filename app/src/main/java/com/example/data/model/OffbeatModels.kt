@@ -34,13 +34,16 @@ data class DailyMix(
     val accentColor: Color,
     val tracks: List<TrackEntity>,
     val coverArtworkPath: String?,
+    val isSmartMix: Boolean = false,
 )
 
 data class PlaylistWithMeta(
     val playlist: PlaylistEntity,
     val tracks: List<TrackEntity>,
 ) {
-    val coverArtworkPath: String? get() = tracks.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath
+    val coverArtworkPath: String?
+        get() = playlist.customCoverPath?.takeIf { it.isNotBlank() }
+            ?: tracks.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath
 }
 
 sealed class QuickAccessItem {
@@ -91,6 +94,12 @@ data class TopArtistStat(
     val artworkPath: String?,
 )
 
+data class GenreShareStat(
+    val genre: String,
+    val percent: Int,
+    val totalSeconds: Int,
+)
+
 data class WrappedStats(
     val timeRange: WrappedTimeRange,
     val totalMinutes: Int,
@@ -103,6 +112,12 @@ data class WrappedStats(
     val longestStreakDays: Int,
     val uniqueSongsCount: Int,
     val uniqueArtistsCount: Int,
+    val soundStatusVibe: String = "Off-Grid Explorer",
+    val listeningAge: Int = 24,
+    val listeningAgeReason: String = "Balanced modern & classic cuts",
+    val genreBreakdown: List<GenreShareStat> = emptyList(),
+    val topArtistTopTrackTitle: String? = null,
+    val topArtistFanTier: String = "Top 1% Listener",
 ) {
     val hasData: Boolean get() = totalSeconds > 0
 }

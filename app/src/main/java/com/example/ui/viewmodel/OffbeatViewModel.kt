@@ -8,13 +8,19 @@ import android.net.Uri
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.compose.ui.graphics.Color
 import com.example.OffBeatApplication
+import com.example.data.db.FollowedArtistEntity
 import com.example.data.db.TrackEntity
 import com.example.data.demo.DemoCatalogProvider
 import com.example.data.model.AlbumSummary
+import com.example.data.model.ArtistProfileInfo
 import com.example.data.model.ArtistSummary
+import com.example.data.model.AudioEffectsConfig
+import com.example.data.model.AudioEffectsUiState
 import com.example.data.model.DailyMix
 import com.example.data.model.GenreCategory
+import com.example.data.model.GlowConfig
 import com.example.data.model.LibraryAggregator
 import com.example.data.model.PlaylistWithMeta
 import com.example.data.model.QuickAccessItem
@@ -24,12 +30,20 @@ import com.example.data.model.WrappedTimeRange
 import com.example.data.preferences.AccountDataVault
 import com.example.data.preferences.AccountVaultSnapshot
 import com.example.data.preferences.AuthResult
+import com.example.data.preferences.BackupImportResult
 import com.example.data.preferences.LocalAccountManager
+import com.example.data.preferences.SonicPassBackupManager
 import com.example.data.preferences.UserProfile
+import com.example.data.remote.OnlineSearchResult
 import com.example.data.scanner.LyricsResult
+import com.example.service.OffbeatAudioEngine
 import com.example.service.PlaybackController
 import com.example.service.PlaybackUiState
 import com.example.service.StartupSoundPlayer
+import com.example.ui.components.CoverPaletteColors
+import com.example.ui.components.PaletteExtractor
+import com.example.ui.theme.OffbeatGreen
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,10 +53,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class SearchFilter(val label: String) {
@@ -104,6 +120,20 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
 
     val dailyMixes: StateFlow<List<DailyMix>> = repository.dailyMixes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val smartMixes: StateFlow<List<DailyMix>> = repository.smartMixes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val followedArtists: StateFlow<List<FollowedArtistEntity>> = repository.followedArtists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val glowConfig: StateFlow<GlowConfig> = repository.preferences.glowConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GlowConfig())
+
+    val audioEffectsConfig: StateFlow<AudioEffectsConfig> = repository.preferences.audioEffectsConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AudioEffectsConfig())
+
+    val audioEffectsState: StateFlow<AudioEffectsUiState> = OffbeatAudioEngine.effectsUiState
 
     val safFolderUris: StateFlow<Set<String>> = repository.preferences.safFolderUris
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
@@ -215,6 +245,41 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
     private val _lyricsState = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
+    private val _coverPaletteColors = MutableStateFlow(
+        CoverPaletteColors(primary = OffbeatGreen, secondary = Color(0xFF00F0FF))
+    )
+    val coverPaletteColors: StateFlow<CoverPaletteColors> = _coverPaletteColors.asStateFlow()
+
+    private val _onlineSearchResults = MutableStateFlow<List<TrackEntity>>(emptyList())
+    val onlineSearchResults: StateFlow<List<TrackEntity>> = _onlineSearchResults.asStateFlow()
+
+    private val _isSearchingOnline = MutableStateFlow(false)
+    val isSearchingOnline: StateFlow<Boolean> = _isSearchingOnline.asStateFlow()
+
+    private val _onlineSearchError = MutableStateFlow<String?>(null)
+    val onlineSearchError: StateFlow<String?> = _onlineSearchError.asStateFlow()
+
+    val offlineSavedIds: StateFlow<Set<String>> = combine(
+        allTracks,
+        _onlineSearchResults,
+    ) { tracks, online ->
+        val cached = tracks.filter { it.sourceType == TrackEntity.SOURCE_LOCAL_CACHED }
+        val cachedUrls = cached.mapNotNull { it.streamUrl }.toSet()
+        buildSet {
+            cached.forEach { add(it.id) }
+            online.forEach { item ->
+                val url = item.streamUrl ?: item.uriString
+                if (url in cachedUrls) add(item.id)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    private val _activeArtistProfile = MutableStateFlow<ArtistProfileInfo?>(null)
+    val activeArtistProfile: StateFlow<ArtistProfileInfo?> = _activeArtistProfile.asStateFlow()
+
+    private val _isLoadingArtistProfile = MutableStateFlow(false)
+    val isLoadingArtistProfile: StateFlow<Boolean> = _isLoadingArtistProfile.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -228,7 +293,21 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Auto-load lyrics when current track changes
+        // Sync Low-End Performance Mode with OffbeatAudioEngine
+        viewModelScope.launch {
+            isLowEndPerformanceMode.collect { lowEnd ->
+                OffbeatAudioEngine.setLowEndMode(lowEnd)
+            }
+        }
+
+        // Sync persisted EQ / Bass Boost / Speed / Crossfade config to OffbeatAudioEngine
+        viewModelScope.launch {
+            audioEffectsConfig.collect { config ->
+                OffbeatAudioEngine.applyConfig(config)
+            }
+        }
+
+        // Auto-load lyrics & extract adaptive cover art palette when current track changes
         viewModelScope.launch {
             playbackState
                 .map { it.currentTrack }
@@ -236,10 +315,48 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
                 .collect { track ->
                     if (track == null) {
                         _lyricsState.value = LyricsUiState.Idle
+                        _coverPaletteColors.value = CoverPaletteColors(
+                            primary = OffbeatGreen,
+                            secondary = Color(0xFF00F0FF),
+                        )
                     } else {
-                        _lyricsState.value = LyricsUiState.Loading
-                        val result = repository.loadLyrics(track)
-                        _lyricsState.value = LyricsUiState.Loaded(result)
+                        launch {
+                            _lyricsState.value = LyricsUiState.Loading
+                            val result = repository.loadLyrics(track)
+                            _lyricsState.value = LyricsUiState.Loaded(result)
+                        }
+                        launch {
+                            val colors = PaletteExtractor.extractCoverColors(
+                                artworkPath = track.artworkPath,
+                                fallbackPrimary = OffbeatGreen,
+                                fallbackSecondary = Color(0xFF00F0FF),
+                                context = app,
+                            )
+                            _coverPaletteColors.value = colors
+                        }
+                    }
+                }
+        }
+
+        // Debounced online search (Audius full streams + iTunes 30s previews)
+        @OptIn(FlowPreview::class)
+        viewModelScope.launch {
+            _searchQuery
+                .debounce(380L)
+                .distinctUntilChanged()
+                .collect { query ->
+                    val trimmed = query.trim()
+                    if (trimmed.length < 2) {
+                        _onlineSearchResults.value = emptyList()
+                        _onlineSearchError.value = null
+                        _isSearchingOnline.value = false
+                    } else {
+                        _isSearchingOnline.value = true
+                        _onlineSearchError.value = null
+                        val res = repository.searchOnlineTracks(trimmed)
+                        _onlineSearchResults.value = res.tracks
+                        _onlineSearchError.value = res.errorMessage
+                        _isSearchingOnline.value = false
                     }
                 }
         }
@@ -316,7 +433,7 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
         displayName: String,
         handle: String,
         password: String,
-        pendingAvatarUri: Uri?,
+        preCroppedAvatarPath: String?,
         transferGuestData: Boolean,
     ) {
         viewModelScope.launch {
@@ -334,7 +451,7 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
                     displayName = displayName,
                     usernameOrEmail = handle,
                     password = password,
-                    pendingAvatarUri = pendingAvatarUri,
+                    preCroppedAvatarPath = preCroppedAvatarPath,
                     carryGuestAvatarPath = carryAvatar,
                 )
             ) {
@@ -471,6 +588,17 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun applyCroppedAvatar(croppedFilePath: String) {
+        viewModelScope.launch {
+            val saved = accountManager.updateActiveAvatarFromCroppedFile(croppedFilePath)
+            if (saved != null) {
+                _messages.tryEmit("Profile picture updated")
+            } else {
+                _messages.tryEmit("Couldn't save cropped profile picture")
+            }
+        }
+    }
+
     fun removeProfileAvatar() {
         viewModelScope.launch {
             accountManager.removeActiveAvatar()
@@ -581,8 +709,9 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleLike(track: TrackEntity) {
         viewModelScope.launch {
-            repository.toggleLike(track.id)
-            val msg = if (track.isLiked) "Removed from Liked Songs" else "Added to Liked Songs"
+            val wasLiked = allTracks.value.find { it.id == track.id }?.isLiked ?: track.isLiked
+            repository.toggleLike(track.id, onlineTrackCandidate = track)
+            val msg = if (wasLiked) "Removed from Liked Songs" else "Added to Liked Songs"
             _messages.tryEmit(msg)
         }
     }
@@ -594,6 +723,16 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
         shuffle: Boolean = false,
     ) {
         playbackController.playTracks(tracks, startIndex, sourceLabel, shuffle)
+    }
+
+    fun playWrappedSongById(songId: String) {
+        val list = allTracks.value
+        val idx = list.indexOfFirst { it.id == songId }
+        if (idx >= 0) {
+            playbackController.playTracks(list, idx, sourceLabel = "Offbeat Wrapped")
+        } else {
+            _messages.tryEmit("Track not currently in your local library")
+        }
     }
 
     fun playNextInQueue(track: TrackEntity) {
@@ -613,10 +752,46 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun createPlaylistWithCover(
+        name: String,
+        customCoverPath: String?,
+        coverGradientId: String?,
+        coverBadge: String?,
+    ) {
+        viewModelScope.launch {
+            val id = repository.createPlaylist(
+                name = name,
+                customCoverPath = customCoverPath,
+                coverGradientId = coverGradientId,
+                coverBadge = coverBadge,
+            )
+            if (id > 0) _messages.tryEmit("Created playlist \"$name\"")
+        }
+    }
+
     fun renamePlaylist(playlistId: Long, newName: String) {
         viewModelScope.launch {
             repository.renamePlaylist(playlistId, newName)
             _messages.tryEmit("Renamed playlist")
+        }
+    }
+
+    fun updatePlaylistAppearance(
+        playlistId: Long,
+        name: String,
+        customCoverPath: String?,
+        coverGradientId: String?,
+        coverBadge: String?,
+    ) {
+        viewModelScope.launch {
+            repository.updatePlaylistAppearance(
+                playlistId = playlistId,
+                name = name,
+                customCoverPath = customCoverPath,
+                coverGradientId = coverGradientId,
+                coverBadge = coverBadge,
+            )
+            _messages.tryEmit("Updated \"$name\"")
         }
     }
 
@@ -629,7 +804,7 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
 
     fun addTrackToPlaylist(playlistId: Long, playlistName: String, track: TrackEntity) {
         viewModelScope.launch {
-            val added = repository.addTrackToPlaylist(playlistId, track.id)
+            val added = repository.addTrackToPlaylist(playlistId, track)
             _messages.tryEmit(
                 if (added) "Added to $playlistName" else "Already in $playlistName"
             )
@@ -646,6 +821,124 @@ class OffbeatViewModel(application: Application) : AndroidViewModel(application)
     fun moveTrackInPlaylist(playlistId: Long, fromIndex: Int, toIndex: Int) {
         viewModelScope.launch {
             repository.moveTrackInPlaylist(playlistId, fromIndex, toIndex)
+        }
+    }
+
+    fun updateGlowConfig(config: GlowConfig) {
+        viewModelScope.launch {
+            repository.preferences.setGlowConfig(config)
+        }
+    }
+
+    fun updateAudioEffectsConfig(config: AudioEffectsConfig) {
+        OffbeatAudioEngine.applyConfig(config)
+        viewModelScope.launch {
+            repository.preferences.setAudioEffectsConfig(config)
+        }
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        OffbeatAudioEngine.startSleepTimerMinutes(minutes)
+        _messages.tryEmit("Sleep timer set for $minutes minutes")
+    }
+
+    fun startSleepTimerEndOfTrack() {
+        OffbeatAudioEngine.startSleepTimerEndOfTrack()
+        _messages.tryEmit("Playback will pause after this track")
+    }
+
+    fun clearSleepTimer() {
+        OffbeatAudioEngine.clearSleepTimer()
+        _messages.tryEmit("Sleep timer cancelled")
+    }
+
+    fun onVisualizerPermissionGranted() {
+        OffbeatAudioEngine.refreshVisualizerPermissionState()
+        _messages.tryEmit("Live audio spectrum connected")
+    }
+
+    fun saveOnlineTrackOffline(track: TrackEntity) {
+        viewModelScope.launch {
+            _messages.tryEmit("Saving \"${track.title}\" for offline playback...")
+            val cached = repository.saveRemoteTrackOffline(track)
+            if (cached != null) {
+                _messages.tryEmit("Saved offline: ${cached.title}")
+            } else {
+                _messages.tryEmit("Couldn't save track offline — check your connection")
+            }
+        }
+    }
+
+    fun loadArtistProfile(artistName: String) {
+        val clean = artistName.trim()
+        if (clean.isEmpty()) return
+        val current = _activeArtistProfile.value
+        if (current != null && current.name.equals(clean, ignoreCase = true) && !_isLoadingArtistProfile.value) {
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingArtistProfile.value = true
+            val profile = runCatching { repository.fetchArtistProfile(clean) }.getOrNull()
+            if (profile != null) {
+                _activeArtistProfile.value = profile
+            }
+            _isLoadingArtistProfile.value = false
+        }
+    }
+
+    fun toggleFollowArtist(artistName: String, imageUrl: String?) {
+        viewModelScope.launch {
+            val nowFollowed = repository.toggleFollowArtist(artistName, imageUrl)
+            _activeArtistProfile.update { current ->
+                if (current != null && current.name.equals(artistName, ignoreCase = true)) {
+                    val delta = if (nowFollowed) 1 else -1
+                    current.copy(
+                        isFollowed = nowFollowed,
+                        followersCount = (current.followersCount + delta).coerceAtLeast(0),
+                    )
+                } else {
+                    current
+                }
+            }
+            _messages.tryEmit(if (nowFollowed) "Following $artistName" else "Unfollowed $artistName")
+        }
+    }
+
+    fun exportSonicPassBackup(uri: Uri) {
+        viewModelScope.launch {
+            val profile = activeProfile.first()
+            val vault = repository.exportCurrentVault()
+            val result = SonicPassBackupManager.writeBackupToUri(
+                context = app,
+                uri = uri,
+                displayName = profile?.displayName ?: "Sonic Pass",
+                username = profile?.username ?: "guest",
+                vault = vault,
+            )
+            if (result.isSuccess) {
+                _messages.tryEmit("Sonic Pass backup saved")
+            } else {
+                _messages.tryEmit("Failed to export Sonic Pass backup")
+            }
+        }
+    }
+
+    fun importSonicPassBackup(uri: Uri) {
+        viewModelScope.launch {
+            when (val res = SonicPassBackupManager.readBackupFromUri(app, uri)) {
+                is BackupImportResult.Success -> {
+                    val envelope = res.envelope
+                    val active = accountManager.activeProfile.first()
+                    if (active != null) {
+                        accountVault.saveVault(active.id, envelope.vault)
+                    }
+                    repository.applyVaultSnapshot(envelope.vault)
+                    _messages.tryEmit("Restored Sonic Pass data from ${envelope.displayName}")
+                }
+                is BackupImportResult.Error -> {
+                    _messages.tryEmit(res.message)
+                }
+            }
         }
     }
 

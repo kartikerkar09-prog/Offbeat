@@ -15,7 +15,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,8 +43,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
@@ -49,13 +54,17 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -79,6 +89,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +104,7 @@ import com.example.ui.components.flowWaveFeedback
 import com.example.ui.components.rgbFlowGlow
 import com.example.ui.components.weightlessFloating
 import com.example.ui.theme.OffbeatBlack
+import com.example.ui.theme.OffbeatDivider
 import com.example.ui.theme.OffbeatElevated
 import com.example.ui.theme.OffbeatGray
 import com.example.ui.theme.OffbeatGreen
@@ -101,6 +113,9 @@ import com.example.ui.theme.OffbeatWhite
 import com.example.ui.theme.WrappedCardPalettes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -108,7 +123,9 @@ fun WrappedScreen(
     stats: WrappedStats,
     selectedTimeRange: WrappedTimeRange,
     bottomPadding: PaddingValues,
+    profileHandle: String = "guest",
     onTimeRangeChange: (WrappedTimeRange) -> Unit,
+    onPlayPreviewSong: (String) -> Unit = {},
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -126,6 +143,37 @@ fun WrappedScreen(
                     onShowMessage("Saved Wrapped poster to $path")
                 }.onFailure { err ->
                     onShowMessage("Could not save image: ${err.message}")
+                }
+            }
+        }
+    }
+
+    val saveReceipt: () -> Unit = {
+        if (!isSavingImage) {
+            isSavingImage = true
+            scope.launch {
+                val res = WrappedPosterExporter.saveReceiptToGallery(context, stats, profileHandle)
+                isSavingImage = false
+                res.onSuccess { path ->
+                    onShowMessage("Saved Listening Receipt to $path")
+                }.onFailure { err ->
+                    onShowMessage("Could not save receipt: ${err.message}")
+                }
+            }
+        }
+    }
+
+    val shareReceipt: () -> Unit = {
+        if (!isSavingImage) {
+            isSavingImage = true
+            scope.launch {
+                val res = WrappedPosterExporter.shareListeningReceipt(context, stats, profileHandle)
+                isSavingImage = false
+                res.onSuccess { chooserIntent ->
+                    runCatching { context.startActivity(chooserIntent) }
+                        .onFailure { onShowMessage("No share app available") }
+                }.onFailure { err ->
+                    onShowMessage("Could not share receipt: ${err.message}")
                 }
             }
         }
@@ -616,8 +664,11 @@ fun WrappedScreen(
     if (showStorySlideshow) {
         WrappedStorySlideshow(
             stats = stats,
+            profileHandle = profileHandle,
             isSavingImage = isSavingImage,
-            onSaveImage = savePoster,
+            onPlayPreviewSong = onPlayPreviewSong,
+            onSaveReceipt = saveReceipt,
+            onShareReceipt = shareReceipt,
             onClose = { showStorySlideshow = false },
         )
     }
@@ -663,15 +714,18 @@ private fun StatMiniCard(
 @Composable
 private fun WrappedStorySlideshow(
     stats: WrappedStats,
+    profileHandle: String,
     isSavingImage: Boolean,
-    onSaveImage: () -> Unit,
+    onPlayPreviewSong: (String) -> Unit,
+    onSaveReceipt: () -> Unit,
+    onShareReceipt: () -> Unit,
     onClose: () -> Unit,
 ) {
     BackHandler(onBack = onClose)
 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val totalCards = 6
+    val totalCards = 5
     var currentCard by remember { mutableIntStateOf(0) }
     var isPaused by remember { mutableStateOf(false) }
     val progressAnim = remember { Animatable(0f) }
@@ -846,21 +900,25 @@ private fun WrappedStorySlideshow(
                 ) { index ->
                     when (index) {
                         0 -> StoryCardTotalTime(stats)
-                        1 -> StoryCardTopSong(stats)
-                        2 -> StoryCardTopFiveSongs(stats)
-                        3 -> StoryCardTopFiveArtists(stats)
-                        4 -> StoryCardHabitsAndStreak(stats)
-                        else -> StoryCardFinalSummary(
+                        1 -> StoryCardTopFiveSongs(
                             stats = stats,
+                            onPlayPreviewSong = onPlayPreviewSong,
+                        )
+                        2 -> StoryCardHolographicTopArtist(stats)
+                        3 -> StoryCardGenresAndListeningAge(stats)
+                        else -> StoryCardListeningReceipt(
+                            stats = stats,
+                            profileHandle = profileHandle,
                             isSavingImage = isSavingImage,
-                            onSaveImage = onSaveImage,
+                            onSaveReceipt = onSaveReceipt,
+                            onShareReceipt = onShareReceipt,
                         )
                     }
                 }
             }
 
             Text(
-                text = if (currentCard < totalCards - 1) "Tap or swipe to flip cards" else "All caught up",
+                text = if (currentCard < totalCards - 1) "Tap edges or swipe to flip cards" else "Share or save your receipt",
                 style = MaterialTheme.typography.labelSmall,
                 color = OffbeatWhite.copy(alpha = 0.65f),
                 textAlign = TextAlign.Center,
@@ -890,13 +948,26 @@ private fun StoryCardTotalTime(stats: WrappedStats) {
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Surface(
+            color = OffbeatGreen.copy(alpha = 0.22f),
+            shape = CircleShape,
+            border = BorderStroke(1.dp, OffbeatGreen.copy(alpha = 0.65f)),
+        ) {
+            Text(
+                text = "SOUND VIBE • ${stats.soundStatusVibe.uppercase()}",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = OffbeatGreen,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(18.dp))
         Text(
             text = "You stayed off-grid with your sound for",
             style = MaterialTheme.typography.titleLarge,
             color = OffbeatWhite.copy(alpha = 0.9f),
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
         Text(
             text = "%,d".format(animatedMinutes),
             style = MaterialTheme.typography.displayLarge.copy(fontSize = 72.sp, lineHeight = 76.sp),
@@ -907,7 +978,7 @@ private fun StoryCardTotalTime(stats: WrappedStats) {
             style = MaterialTheme.typography.headlineLarge,
             color = OffbeatWhite.copy(alpha = 0.9f),
         )
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(24.dp))
         Surface(
             color = Color.Black.copy(alpha = 0.35f),
             shape = CircleShape,
@@ -924,92 +995,10 @@ private fun StoryCardTotalTime(stats: WrappedStats) {
 }
 
 @Composable
-private fun StoryCardTopSong(stats: WrappedStats) {
-    val topSong = stats.topSongs.firstOrNull()
-    var revealed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(160)
-        revealed = true
-    }
-    val scale by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0.72f,
-        animationSpec = OffbeatSpring.BouncyFloat,
-        label = "topSongReveal",
-    )
-    val animatedPlays by animateIntAsState(
-        targetValue = if (revealed) (topSong?.playCount ?: 0) else 0,
-        animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-        label = "topSongPlays",
-    )
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = "Your #1 Song",
-            style = MaterialTheme.typography.headlineLarge,
-            color = OffbeatWhite,
-        )
-        Spacer(Modifier.height(24.dp))
-        AlbumArtImage(
-            artworkPath = topSong?.artworkPath,
-            contentDescription = topSong?.title,
-            modifier = Modifier
-                .size(220.dp)
-                .weightlessFloating(
-                    itemKey = "story_top_song_art",
-                    phaseIndex = 1,
-                    bobAmplitudeDp = 3.2.dp,
-                    driftAmplitudeDp = 1.6.dp,
-                    enableTouchNudge = false,
-                )
-                .rgbFlowGlow(
-                    cornerRadius = 14.dp,
-                    borderWidth = 2.0.dp,
-                    glowAlpha = 0.88f,
-                    auraAlpha = 0.34f,
-                    isHighlighted = true,
-                )
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                },
-            cornerRadius = 14.dp,
-            decodeSizeDp = 260.dp,
-        )
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = topSong?.title ?: "No song yet",
-            style = MaterialTheme.typography.headlineMedium,
-            color = OffbeatWhite,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = topSong?.artist ?: "",
-            style = MaterialTheme.typography.titleMedium,
-            color = OffbeatWhite.copy(alpha = 0.8f),
-        )
-        Spacer(Modifier.height(18.dp))
-        Surface(
-            color = Color.Black.copy(alpha = 0.35f),
-            shape = CircleShape,
-        ) {
-            Text(
-                text = "Played $animatedPlays times",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = OffbeatWhite,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StoryCardTopFiveSongs(stats: WrappedStats) {
+private fun StoryCardTopFiveSongs(
+    stats: WrappedStats,
+    onPlayPreviewSong: (String) -> Unit,
+) {
     var growBars by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(120)
@@ -1018,15 +1007,22 @@ private fun StoryCardTopFiveSongs(stats: WrappedStats) {
     val maxPlays = stats.topSongs.maxOfOrNull { it.playCount }?.coerceAtLeast(1) ?: 1
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "Your Top 5 Songs",
             style = MaterialTheme.typography.headlineLarge,
             color = OffbeatWhite,
         )
-        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Tap any song row to play a quick preview",
+            style = MaterialTheme.typography.bodySmall,
+            color = OffbeatWhite.copy(alpha = 0.72f),
+        )
+        Spacer(Modifier.height(4.dp))
         stats.topSongs.take(5).forEachIndexed { idx, song ->
             val ratio = (song.playCount.toFloat() / maxPlays.toFloat()).coerceIn(0.12f, 1f)
             val animatedRatio by animateFloatAsState(
@@ -1036,7 +1032,7 @@ private fun StoryCardTopFiveSongs(stats: WrappedStats) {
             )
 
             Surface(
-                color = Color.Black.copy(alpha = 0.30f),
+                color = Color.Black.copy(alpha = 0.34f),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1046,7 +1042,10 @@ private fun StoryCardTopFiveSongs(stats: WrappedStats) {
                         glowAlpha = 0.56f,
                         auraAlpha = 0.16f,
                         phaseOffsetDeg = idx * 60f,
-                    ),
+                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onPlayPreviewSong(song.songId) }
+                    .testTag("wrapped_top_song_row_$idx"),
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1054,7 +1053,7 @@ private fun StoryCardTopFiveSongs(stats: WrappedStats) {
                             text = "#${idx + 1}",
                             style = MaterialTheme.typography.titleLarge,
                             color = OffbeatWhite,
-                            modifier = Modifier.width(36.dp),
+                            modifier = Modifier.width(34.dp),
                         )
                         AlbumArtImage(
                             artworkPath = song.artworkPath,
@@ -1073,18 +1072,23 @@ private fun StoryCardTopFiveSongs(stats: WrappedStats) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = song.artist,
+                                text = "${song.artist} • ${song.playCount}x",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OffbeatWhite.copy(alpha = 0.75f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = "${song.playCount}x",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = OffbeatGreen,
-                        )
+                        IconButton(
+                            onClick = { onPlayPreviewSong(song.songId) },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Play ${song.title}",
+                                tint = OffbeatGreen,
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Box(
@@ -1113,311 +1117,464 @@ private fun StoryCardTopFiveSongs(stats: WrappedStats) {
 }
 
 @Composable
-private fun StoryCardTopFiveArtists(stats: WrappedStats) {
-    var growBars by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(120)
-        growBars = true
-    }
-    val maxMin = stats.topArtists.maxOfOrNull { it.totalMinutes }?.coerceAtLeast(1) ?: 1
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = "Your Top 5 Artists",
-            style = MaterialTheme.typography.headlineLarge,
-            color = OffbeatWhite,
-        )
-        Spacer(Modifier.height(6.dp))
-        stats.topArtists.take(5).forEachIndexed { idx, artist ->
-            val ratio = (artist.totalMinutes.toFloat() / maxMin.toFloat()).coerceIn(0.14f, 1f)
-            val animatedRatio by animateFloatAsState(
-                targetValue = if (growBars) ratio else 0f,
-                animationSpec = OffbeatSpring.BouncyFloat,
-                label = "artistBar_$idx",
-            )
-
-            Surface(
-                color = Color.Black.copy(alpha = 0.30f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .rgbFlowGlow(
-                        cornerRadius = 12.dp,
-                        borderWidth = 1.3.dp,
-                        glowAlpha = 0.56f,
-                        auraAlpha = 0.16f,
-                        phaseOffsetDeg = idx * 65f,
-                    ),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "#${idx + 1}",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = OffbeatWhite,
-                            modifier = Modifier.width(36.dp),
-                        )
-                        AlbumArtImage(
-                            artworkPath = artist.artworkPath,
-                            contentDescription = artist.artist,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape),
-                            cornerRadius = 22.dp,
-                            decodeSizeDp = 52.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = artist.artist,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = OffbeatWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "${artist.totalMinutes} min",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = OffbeatGreen,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f)),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight()
-                                .graphicsLayer {
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                    scaleX = animatedRatio
-                                }
-                                .clip(CircleShape)
-                                .background(OffbeatGreen),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StoryCardHabitsAndStreak(stats: WrappedStats) {
-    var triggered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(100)
-        triggered = true
-    }
-    val animatedStreak by animateIntAsState(
-        targetValue = if (triggered) stats.longestStreakDays else 0,
-        animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-        label = "streakCounter",
-    )
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(
-            text = "Listening Habits & Streak",
-            style = MaterialTheme.typography.headlineLarge,
-            color = OffbeatWhite,
-        )
-        HabitBigBlock(label = "TOP GENRE", value = stats.topGenre)
-        HabitBigBlock(label = "PEAK LISTENING TIME", value = stats.peakTimeOfDay)
-        HabitBigBlock(
-            label = "LONGEST DAILY STREAK",
-            value = "$animatedStreak ${if (animatedStreak == 1) "day" else "days"} in a row",
-        )
-    }
-}
-
-@Composable
-private fun HabitBigBlock(label: String, value: String) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.32f),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .rgbFlowGlow(
-                cornerRadius = 16.dp,
-                borderWidth = 1.5.dp,
-                glowAlpha = 0.65f,
-                auraAlpha = 0.20f,
-                phaseOffsetDeg = (label.length * 40f) % 360f,
-            ),
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = OffbeatWhite.copy(alpha = 0.72f),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineMedium,
-                color = OffbeatWhite,
-            )
-        }
-    }
-}
-
-@Composable
-private fun StoryCardFinalSummary(
-    stats: WrappedStats,
-    isSavingImage: Boolean,
-    onSaveImage: () -> Unit,
-) {
-    val topSong = stats.topSongs.firstOrNull()
+private fun StoryCardHolographicTopArtist(stats: WrappedStats) {
     val topArtist = stats.topArtists.firstOrNull()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val tiltX = remember { Animatable(0f) }
+    val tiltY = remember { Animatable(0f) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Text(
+            text = "Your #1 Artist",
+            style = MaterialTheme.typography.headlineLarge,
+            color = OffbeatWhite,
+        )
+        Text(
+            text = "Tilt & drag the holographic card",
+            style = MaterialTheme.typography.bodySmall,
+            color = OffbeatWhite.copy(alpha = 0.72f),
+        )
+        Spacer(Modifier.height(18.dp))
+
+        val shiftFrac = (tiltY.value / 16f).coerceIn(-1f, 1f)
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF141414),
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF14181A),
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch {
+                                tiltY.snapTo((tiltY.value + dragAmount.x * 0.16f).coerceIn(-16f, 16f))
+                                tiltX.snapTo((tiltX.value - dragAmount.y * 0.14f).coerceIn(-14f, 14f))
+                            }
+                        },
+                        onDragEnd = {
+                            scope.launch {
+                                launch { tiltX.animateTo(0f, OffbeatSpring.BouncyFloat) }
+                                launch { tiltY.animateTo(0f, OffbeatSpring.BouncyFloat) }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                launch { tiltX.animateTo(0f, OffbeatSpring.BouncyFloat) }
+                                launch { tiltY.animateTo(0f, OffbeatSpring.BouncyFloat) }
+                            }
+                        },
+                    )
+                }
+                .graphicsLayer {
+                    cameraDistance = 12f * density.density
+                    rotationX = tiltX.value
+                    rotationY = tiltY.value
+                }
                 .rgbFlowGlow(
-                    cornerRadius = 20.dp,
+                    cornerRadius = 22.dp,
                     borderWidth = 2.0.dp,
-                    glowAlpha = 0.88f,
-                    auraAlpha = 0.30f,
+                    glowAlpha = 0.90f,
+                    auraAlpha = 0.34f,
                     isHighlighted = true,
                 ),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0xFF134B2D), Color(0xFF141414), Color(0xFF230A44))
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF0E3A24),
+                                Color(0xFF181818),
+                                Color(0xFF28124B),
+                            ),
+                            start = Offset(0f + shiftFrac * 260f, 0f),
+                            end = Offset(900f + shiftFrac * 260f, 1100f),
                         )
                     )
-                    .padding(18.dp),
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0xFF00F0FF).copy(alpha = 0.14f),
+                                Color(0xFF1DB954).copy(alpha = 0.18f),
+                                Color(0xFFD500F9).copy(alpha = 0.14f),
+                                Color.Transparent,
+                            ),
+                            start = Offset(120f + shiftFrac * 340f, 0f),
+                            end = Offset(620f + shiftFrac * 340f, 920f),
+                        )
+                    )
+                    .padding(22.dp),
             ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        color = OffbeatGreen.copy(alpha = 0.22f),
+                        shape = CircleShape,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Verified, contentDescription = null, tint = OffbeatGreen, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = stats.topArtistFanTier.uppercase(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = OffbeatGreen,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    AlbumArtImage(
+                        artworkPath = topArtist?.artworkPath,
+                        contentDescription = topArtist?.artist ?: "Top Artist",
+                        modifier = Modifier
+                            .size(152.dp)
+                            .clip(CircleShape)
+                            .rgbFlowGlow(
+                                cornerRadius = 76.dp,
+                                borderWidth = 2.dp,
+                                glowAlpha = 0.9f,
+                                auraAlpha = 0.30f,
+                                isHighlighted = true,
+                            ),
+                        cornerRadius = 76.dp,
+                        decodeSizeDp = 200.dp,
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Text(
+                        text = topArtist?.artist ?: "Offbeat Artist",
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = OffbeatWhite,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${topArtist?.totalMinutes ?: stats.totalMinutes} minutes • ${topArtist?.playCount ?: stats.totalPlays} plays",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = OffbeatGreen,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (!stats.topArtistTopTrackTitle.isNullOrBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.36f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                text = "Most spun track: ${stats.topArtistTopTrackTitle}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OffbeatWhite.copy(alpha = 0.88f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryCardGenresAndListeningAge(stats: WrappedStats) {
+    var grow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(120)
+        grow = true
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Surface(
+            color = Color.Black.copy(alpha = 0.34f),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .rgbFlowGlow(
+                    cornerRadius = 18.dp,
+                    borderWidth = 1.6.dp,
+                    glowAlpha = 0.78f,
+                    auraAlpha = 0.24f,
+                    isHighlighted = true,
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    color = OffbeatGreen,
+                    shape = CircleShape,
+                    modifier = Modifier.size(66.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "${stats.listeningAge}",
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = OffbeatBlack,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "YOUR LISTENING AGE",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = OffbeatGreen,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = stats.listeningAgeReason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OffbeatWhite,
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Top Genres Mix",
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+            color = OffbeatWhite,
+        )
+
+        val paletteColors = listOf(
+            OffbeatGreen,
+            Color(0xFF00F0FF),
+            Color(0xFFD500F9),
+            Color(0xFFFFB703),
+            Color(0xFFFF2A55),
+        )
+
+        stats.genreBreakdown.take(5).forEachIndexed { idx, genreStat ->
+            val ratio = (genreStat.percent / 100f).coerceIn(0.08f, 1f)
+            val animatedBar by animateFloatAsState(
+                targetValue = if (grow) ratio else 0f,
+                animationSpec = OffbeatSpring.BouncyFloat,
+                label = "genreBar_$idx",
+            )
+            val barColor = paletteColors[idx % paletteColors.size]
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = genreStat.genre,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = OffbeatWhite,
+                    )
+                    Text(
+                        text = "${genreStat.percent}%",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = barColor,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = animatedBar
+                            }
+                            .clip(CircleShape)
+                            .background(barColor),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryCardListeningReceipt(
+    stats: WrappedStats,
+    profileHandle: String,
+    isSavingImage: Boolean,
+    onSaveReceipt: () -> Unit,
+    onShareReceipt: () -> Unit,
+) {
+    val dateLabel = remember {
+        SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date())
+    }
+    val cleanHandle = "@${profileHandle.ifBlank { "guest" }}"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFF151515),
+            border = BorderStroke(1.5.dp, OffbeatGreen.copy(alpha = 0.72f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .rgbFlowGlow(
+                    cornerRadius = 18.dp,
+                    borderWidth = 1.8.dp,
+                    glowAlpha = 0.85f,
+                    auraAlpha = 0.28f,
+                    isHighlighted = true,
+                ),
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "OFFBEAT WRAPPED",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "OFFBEAT RECEIPT",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                        ),
                         color = OffbeatGreen,
                     )
                     Text(
-                        text = stats.timeRange.label,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = OffbeatGray,
                     )
                 }
 
-                Spacer(Modifier.height(14.dp))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AlbumArtImage(
-                        artworkPath = topSong?.artworkPath,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(92.dp)
-                            .weightlessFloating(
-                                itemKey = "story_final_art",
-                                phaseIndex = 0,
-                                bobAmplitudeDp = 2.0.dp,
-                                driftAmplitudeDp = 1.0.dp,
-                                enableTouchNudge = false,
-                            ),
-                        cornerRadius = 10.dp,
-                        decodeSizeDp = 120.dp,
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("MINUTES LISTENED", style = MaterialTheme.typography.labelSmall, color = OffbeatGray)
-                        Text(
-                            text = "%,d".format(stats.totalMinutes),
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = OffbeatGreen,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text("TOP ARTIST", style = MaterialTheme.typography.labelSmall, color = OffbeatGray)
-                        Text(
-                            text = topArtist?.artist ?: "—",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = OffbeatWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Text("#1 SONG", style = MaterialTheme.typography.labelSmall, color = OffbeatGray)
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = if (topSong != null) "${topSong.title} — ${topSong.artist}" else "—",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = OffbeatWhite,
+                    text = "$cleanHandle • ${stats.timeRange.label} • ${stats.soundStatusVibe}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = OffbeatWhite.copy(alpha = 0.82f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                Spacer(Modifier.height(12.dp))
-                Text("TOP 5", style = MaterialTheme.typography.labelSmall, color = OffbeatGreen)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = OffbeatDivider)
+                Spacer(Modifier.height(10.dp))
+
                 stats.topSongs.take(5).forEachIndexed { idx, song ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "0${idx + 1} ${song.title} — ${song.artist}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = OffbeatWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${song.playCount}x",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = OffbeatGreen,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = OffbeatDivider)
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
-                        text = "${idx + 1}. ${song.title} (${song.playCount})",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "TOTAL: ${stats.totalMinutes} MIN (${stats.uniqueSongsCount} TRACKS)",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        ),
                         color = OffbeatWhite,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "AGE ${stats.listeningAge}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = OffbeatGreen,
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
 
-        val saveInteraction = remember { MutableInteractionSource() }
-        Button(
-            onClick = onSaveImage,
-            enabled = !isSavingImage,
-            interactionSource = saveInteraction,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = OffbeatGreen,
-                contentColor = OffbeatBlack,
-            ),
-            shape = CircleShape,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .rgbFlowGlow(
-                    cornerRadius = 25.dp,
-                    borderWidth = 1.8.dp,
-                    glowAlpha = 0.88f,
-                    auraAlpha = 0.34f,
-                    isHighlighted = true,
-                )
-                .flowWaveFeedback(saveInteraction, waveColor = OffbeatWhite)
-                .testTag("story_save_image_button"),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(Icons.Filled.Download, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (isSavingImage) "Saving..." else stringResource(id = R.string.save_image_to_gallery),
-                fontWeight = FontWeight.Bold,
-            )
+            Button(
+                onClick = onShareReceipt,
+                enabled = !isSavingImage,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OffbeatGreen,
+                    contentColor = OffbeatBlack,
+                ),
+                shape = CircleShape,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("story_share_receipt_button"),
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Share Receipt", fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = onSaveReceipt,
+                enabled = !isSavingImage,
+                shape = CircleShape,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = OffbeatWhite),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("story_save_image_button"),
+            ) {
+                Icon(Icons.Filled.Download, contentDescription = null, tint = OffbeatGreen, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isSavingImage) "Saving..." else "Save Receipt", fontWeight = FontWeight.Bold, maxLines = 1)
+            }
         }
     }
 }

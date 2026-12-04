@@ -35,6 +35,7 @@ data class DemoTrackSpec(
     val tempoBpm: Int,
     val paletteColors: IntArray,
     val lrcLyrics: String,
+    val releaseYear: Int,
 )
 
 object DemoCatalogProvider {
@@ -66,6 +67,7 @@ object DemoCatalogProvider {
                 [00:25.20]Analog echoes carry us home
                 [00:29.00]Midnight frequency, completely off-grid
             """.trimIndent(),
+            releaseYear = 1986,
         ),
         DemoTrackSpec(
             id = "demo_2",
@@ -91,6 +93,7 @@ object DemoCatalogProvider {
                 [00:26.60]Off-grid drift until morning arrives
                 [00:30.20]Just the groove and a quiet room
             """.trimIndent(),
+            releaseYear = 2019,
         ),
         DemoTrackSpec(
             id = "demo_3",
@@ -116,6 +119,7 @@ object DemoCatalogProvider {
                 [00:24.80]Pure voltage in a midnight frame
                 [00:28.80]Emerald static fading into dawn
             """.trimIndent(),
+            releaseYear = 2021,
         ),
         DemoTrackSpec(
             id = "demo_4",
@@ -141,6 +145,7 @@ object DemoCatalogProvider {
                 [00:26.00]Velvet horizon never fades away
                 [00:29.80]Echoes linger long after the song ends
             """.trimIndent(),
+            releaseYear = 2016,
         ),
         DemoTrackSpec(
             id = "demo_5",
@@ -166,6 +171,7 @@ object DemoCatalogProvider {
                 [00:25.00]Drifting effortlessly through the blue
                 [00:29.00]Orbit complete, let the loop begin again
             """.trimIndent(),
+            releaseYear = 2023,
         ),
         DemoTrackSpec(
             id = "demo_6",
@@ -191,6 +197,7 @@ object DemoCatalogProvider {
                 [00:25.80]Dawn analog plays the morning in
                 [00:29.40]Ready for another day off the grid
             """.trimIndent(),
+            releaseYear = 1994,
         ),
     )
 
@@ -231,6 +238,8 @@ object DemoCatalogProvider {
                 mimeType = "audio/wav",
                 bitrateKbps = 256,
                 fileSizeBytes = wavFile.length(),
+                releaseYear = spec.releaseYear,
+                sourceType = TrackEntity.SOURCE_LOCAL,
             )
         }
     }

@@ -55,6 +55,7 @@ import com.example.data.model.ArtistSummary
 import com.example.data.model.PlaylistWithMeta
 import com.example.ui.components.AlbumArtImage
 import com.example.ui.components.LikedSongsArtwork
+import com.example.ui.components.PlaylistArtwork
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.flowClickable
 import com.example.ui.components.flowWaveFeedback
@@ -210,13 +211,6 @@ fun LibraryScreen(
                             LikedSongsArtwork(
                                 modifier = Modifier
                                     .size(58.dp)
-                                    .weightlessFloating(
-                                        itemKey = "lib_liked_songs_art",
-                                        phaseIndex = 0,
-                                        bobAmplitudeDp = 1.8.dp,
-                                        driftAmplitudeDp = 0.9.dp,
-                                        maxNudgeDp = 8.dp,
-                                    )
                                     .rgbFlowGlow(cornerRadius = 8.dp, borderWidth = 1.2.dp, glowAlpha = 0.7f, auraAlpha = 0.20f),
                                 cornerRadius = 8.dp,
                                 iconSize = 26.dp,
@@ -294,13 +288,6 @@ fun LibraryScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(58.dp)
-                                        .weightlessFloating(
-                                            itemKey = "lib_artist_art_${artist.name}",
-                                            phaseIndex = index,
-                                            bobAmplitudeDp = 1.8.dp,
-                                            driftAmplitudeDp = 0.9.dp,
-                                            maxNudgeDp = 8.dp,
-                                        )
                                         .rgbFlowGlow(cornerRadius = 29.dp, borderWidth = 1.3.dp, glowAlpha = 0.65f, auraAlpha = 0.18f),
                                 ) {
                                     AlbumArtImage(
@@ -364,13 +351,6 @@ fun LibraryScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(58.dp)
-                                        .weightlessFloating(
-                                            itemKey = "lib_album_art_${album.name}_${album.artist}",
-                                            phaseIndex = index,
-                                            bobAmplitudeDp = 1.8.dp,
-                                            driftAmplitudeDp = 0.9.dp,
-                                            maxNudgeDp = 8.dp,
-                                        )
                                         .rgbFlowGlow(cornerRadius = 6.dp, borderWidth = 1.3.dp, glowAlpha = 0.65f, auraAlpha = 0.18f),
                                 ) {
                                     AlbumArtImage(
@@ -461,21 +441,18 @@ private fun PlaylistRow(
         Box(
             modifier = Modifier
                 .size(58.dp)
-                .weightlessFloating(
-                    itemKey = "lib_playlist_art_${playlist.playlist.id}",
-                    phaseIndex = phaseIndex,
-                    bobAmplitudeDp = 1.8.dp,
-                    driftAmplitudeDp = 0.9.dp,
-                    maxNudgeDp = 8.dp,
-                )
                 .rgbFlowGlow(cornerRadius = 6.dp, borderWidth = 1.2.dp, glowAlpha = 0.65f, auraAlpha = 0.18f),
         ) {
-            AlbumArtImage(
-                artworkPath = playlist.coverArtworkPath,
+            PlaylistArtwork(
+                customCoverPath = playlist.playlist.customCoverPath,
+                coverGradientId = playlist.playlist.coverGradientId,
+                coverBadge = playlist.playlist.coverBadge,
+                fallbackTrackArtPath = playlist.tracks.firstOrNull { !it.artworkPath.isNullOrBlank() }?.artworkPath,
                 contentDescription = playlist.playlist.name,
                 modifier = Modifier.fillMaxSize(),
                 cornerRadius = 6.dp,
                 decodeSizeDp = 64.dp,
+                badgeFontSizeSp = 22f,
             )
         }
         Spacer(Modifier.width(14.dp))
@@ -510,7 +487,7 @@ private fun PlaylistRow(
                 containerColor = OffbeatElevated,
             ) {
                 DropdownMenuItem(
-                    text = { Text("Rename playlist", color = OffbeatWhite) },
+                    text = { Text("Edit Cover & Name", color = OffbeatWhite) },
                     leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = OffbeatWhite) },
                     onClick = {
                         menuExpanded = false

@@ -51,12 +51,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.db.TrackEntity
+import com.example.data.model.ArtistProfileInfo
+import com.example.ui.components.AboutArtistCard
 import com.example.ui.components.AlbumArtImage
+import com.example.ui.components.ArtistFollowPillButton
 import com.example.ui.components.FlowPulseRings
 import com.example.ui.components.LikedSongsArtwork
 import com.example.ui.components.PaletteExtractor
+import com.example.ui.components.PlaylistArtwork
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.flowWaveFeedback
+import com.example.ui.components.freeScreenDragSnapBack
 import com.example.ui.components.rgbFlowGlow
 import com.example.ui.components.staggeredEntrance
 import com.example.ui.components.weightlessFloating
@@ -72,8 +77,14 @@ fun CollectionDetailScreen(
     title: String,
     subtitle: String,
     artworkPath: String?,
+    customCoverPath: String? = null,
+    coverGradientId: String? = null,
+    coverBadge: String? = null,
     isLikedCollection: Boolean = false,
     isPlaylistEditable: Boolean = false,
+    showAboutArtistCard: Boolean = false,
+    artistProfile: ArtistProfileInfo? = null,
+    isLoadingArtistProfile: Boolean = false,
     accentOverride: Color? = null,
     tracks: List<TrackEntity>,
     currentTrackId: String?,
@@ -84,6 +95,7 @@ fun CollectionDetailScreen(
     onTrackMoreClick: (TrackEntity) -> Unit,
     onTrackSwipeAddToQueue: ((TrackEntity) -> Unit)? = null,
     onTrackSwipeToggleLike: ((TrackEntity) -> Unit)? = null,
+    onToggleFollowArtist: (() -> Unit)? = null,
     onRenamePlaylist: (() -> Unit)? = null,
     onDeletePlaylist: (() -> Unit)? = null,
     onMoveTrack: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
@@ -192,7 +204,7 @@ fun CollectionDetailScreen(
                                         IconButton(onClick = onRenamePlaylist) {
                                             Icon(
                                                 imageVector = Icons.Filled.Edit,
-                                                contentDescription = "Rename playlist",
+                                                contentDescription = "Edit cover & name",
                                                 tint = OffbeatWhite,
                                             )
                                         }
@@ -249,6 +261,18 @@ fun CollectionDetailScreen(
                                         cornerRadius = 8.dp,
                                         iconSize = 72.dp,
                                     )
+                                } else if (!customCoverPath.isNullOrBlank() || !coverGradientId.isNullOrBlank()) {
+                                    PlaylistArtwork(
+                                        customCoverPath = customCoverPath,
+                                        coverGradientId = coverGradientId,
+                                        coverBadge = coverBadge,
+                                        fallbackTrackArtPath = artworkPath,
+                                        contentDescription = title,
+                                        modifier = Modifier.size(196.dp),
+                                        cornerRadius = 8.dp,
+                                        decodeSizeDp = 240.dp,
+                                        badgeFontSizeSp = 54f,
+                                    )
                                 } else {
                                     AlbumArtImage(
                                         artworkPath = artworkPath,
@@ -285,55 +309,53 @@ fun CollectionDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val shuffleInteraction = remember { MutableInteractionSource() }
-                            IconButton(
-                                onClick = {
-                                    playPulseCount++
-                                    onPlayAll(true)
-                                },
-                                enabled = tracks.isNotEmpty(),
-                                interactionSource = shuffleInteraction,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .weightlessFloating(
-                                        itemKey = "detail_shuffle_btn",
-                                        phaseIndex = 2,
-                                        bobAmplitudeDp = 1.8.dp,
-                                        driftAmplitudeDp = 1.0.dp,
-                                        maxNudgeDp = 8.dp,
-                                    )
-                                    .rgbFlowGlow(
-                                        cornerRadius = 24.dp,
-                                        borderWidth = 1.4.dp,
-                                        glowAlpha = 0.56f,
-                                        auraAlpha = 0.18f,
-                                        phaseOffsetDeg = 90f,
-                                    )
-                                    .flowWaveFeedback(shuffleInteraction, pressedScale = 0.88f)
-                                    .testTag("detail_shuffle_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shuffle,
-                                    contentDescription = "Shuffle play",
-                                    tint = OffbeatGreen,
-                                    modifier = Modifier.size(28.dp),
+                            if (showAboutArtistCard && artistProfile != null && onToggleFollowArtist != null) {
+                                ArtistFollowPillButton(
+                                    isFollowed = artistProfile.isFollowed,
+                                    onClick = onToggleFollowArtist,
+                                    testTagName = "artist_header_follow_button",
                                 )
+                            } else {
+                                Spacer(Modifier.width(1.dp))
                             }
-                            Spacer(Modifier.width(12.dp))
-                            val playInteraction = remember { MutableInteractionSource() }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.weightlessFloating(
-                                    itemKey = "detail_play_fab",
-                                    phaseIndex = 3,
-                                    bobAmplitudeDp = 2.0.dp,
-                                    driftAmplitudeDp = 1.0.dp,
-                                    maxNudgeDp = 8.dp,
-                                ),
-                            ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val shuffleInteraction = remember { MutableInteractionSource() }
+                                IconButton(
+                                    onClick = {
+                                        playPulseCount++
+                                        onPlayAll(true)
+                                    },
+                                    enabled = tracks.isNotEmpty(),
+                                    interactionSource = shuffleInteraction,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .freeScreenDragSnapBack(dragKey = "detail_shuffle_$title")
+                                        .rgbFlowGlow(
+                                            cornerRadius = 24.dp,
+                                            borderWidth = 1.4.dp,
+                                            glowAlpha = 0.56f,
+                                            auraAlpha = 0.18f,
+                                            phaseOffsetDeg = 90f,
+                                        )
+                                        .flowWaveFeedback(shuffleInteraction, pressedScale = 0.88f)
+                                        .testTag("detail_shuffle_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Shuffle,
+                                        contentDescription = "Shuffle play",
+                                        tint = OffbeatGreen,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                val playInteraction = remember { MutableInteractionSource() }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.freeScreenDragSnapBack(dragKey = "detail_play_$title"),
+                                ) {
                                 FlowPulseRings(
                                     triggerValue = playPulseCount,
                                     ringSize = 78.dp,
@@ -369,6 +391,7 @@ fun CollectionDetailScreen(
                                         modifier = Modifier.size(32.dp),
                                     )
                                 }
+                            }
                             }
                         }
                     }
@@ -459,6 +482,18 @@ fun CollectionDetailScreen(
                             modifier = Modifier.staggeredEntrance(index),
                         )
                     }
+                }
+            }
+
+            if (showAboutArtistCard) {
+                item(key = "artist_about_card", contentType = "about_artist") {
+                    Spacer(Modifier.height(16.dp))
+                    AboutArtistCard(
+                        profile = artistProfile,
+                        isLoading = isLoadingArtistProfile,
+                        onToggleFollow = { onToggleFollowArtist?.invoke() },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
             }
         }
