@@ -1,0 +1,6 @@
+{
+  "name": "OffBeat",
+  "description": "Offline local Android music player with Spotify-inspired UI, Media3 background playback, and OffBeat Wrapped listening stats.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

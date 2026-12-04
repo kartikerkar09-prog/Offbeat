@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">OffBeat</string>
+    <string name="tagline">Your music, completely off-grid</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_search">Search</string>
+    <string name="tab_library">Your Library</string>
+    <string name="tab_wrapped">Wrapped</string>
+    <string name="grant_audio_permission">Allow Music &amp; Audio</string>
+    <string name="pick_music_folder">Pick a music folder</string>
+    <string name="rescan_local_files">Rescan Local Files</string>
+    <string name="liked_songs">Liked Songs</string>
+    <string name="search_hint">What do you want to listen to?</string>
+    <string name="play_your_wrapped">Play Your OffBeat Wrapped</string>
+    <string name="save_image_to_gallery">Save Image to Gallery</string>
+</resources>
